@@ -20,6 +20,7 @@ export function convertAmount(amount, source, target, rates) {
 // thousands, except for currencies with three decimal places.
 export function printedPrice(raw, code) {
   let line = raw.normalize('NFKC').trim()
+    .replace(/\s*(?:\/|\bper\s+)\s*(?:kg|g|100\s*g|pcs?|buah|liter|ltr)\s*$/i, '').trim()
     .replace(/(\d[.,]\s*\d{3})\s*[.·]$/, '$1')
     .replace(/(\d)['’](?=\d{3}(?:\D|$))/g, '$1 ');
   if (code === 'IDR') line = line.replace(/^[“”‘’"'`]+\s*(?=\d{1,3}[.,]\s*\d{3}\b)/, '').replace(/(\d)\s*([.,])\s+(?=\d{3}(?:\D|$))/g, '$1$2');

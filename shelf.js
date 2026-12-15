@@ -54,8 +54,8 @@ function labelTilt({width, height, data}, fallback) {
 
 export function prepareShelf(frame, patch, focus, redInk) {
   const cx = (focus?.x ?? .5) * frame.width, cy = (focus?.y ?? .5) * frame.height;
-  const width = focus ? Math.min(frame.width * .72, frame.height * .85) : frame.width;
-  const height = focus ? Math.min(frame.height, width * .54) : frame.height;
+  const width = focus?.w ? frame.width * focus.w : focus ? Math.min(frame.width * .72, frame.height * .85) : frame.width;
+  const height = focus?.h ? frame.height * focus.h : focus ? Math.min(frame.height, width * .54) : frame.height;
   const x = Math.max(0, Math.min(frame.width - width, cx - width / 2));
   const y = Math.max(0, Math.min(frame.height - height, cy - height / 2));
   const image = frame.getContext('2d').getImageData(x, y, Math.max(1, width), Math.max(1, height));
