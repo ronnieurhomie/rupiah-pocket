@@ -6,6 +6,10 @@ accelerate().catch(() => {}); // Scalar inference on browsers without WASM SIMD.
 self.onmessage = ({data: {image, code, fine, detail}}) => {
   const geometry = {wholeView: true, fine, detail};
   let preview = readPixels(image, code, true, geometry);
+  if (preview?.raised || (geometry.sale && !preview && Math.max(image.width, image.height) <= 600)) {
+    self.postMessage({preview, sale: geometry.sale});
+    return;
+  }
   if (geometry.prices) {
     self.postMessage({prices: geometry.prices});
     return;

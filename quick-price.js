@@ -195,6 +195,40 @@ function raisedRupiah(parts) {
   if (hits.length === 1) return {...hits[0], isolated: true, raised: true};
 }
 
+// A strike through the old price can dominate the baseline vote. Use the
+// spacing of the three raised digits to estimate the sale price's own slope.
+function salePreview(image, parts, geometry) {
+  if (parts.length < 5 || parts.length > 60) return;
+  const flat = raisedRupiah(parts);
+  if (flat) return flat;
+  const digits = parts.filter(b => b.h >= 9 && b.right - b.x < b.h * 1.3)
+    .map(b => ({x: (b.x + b.right) / 2, y: (b.y + b.bottom) / 2, h: b.h}))
+    .sort((a, b) => a.x - b.x);
+  for (const a of digits) {
+    const width = Math.ceil(13 * a.h), height = Math.ceil(7 * a.h);
+    if (width * height > image.width * image.height * 1.5) continue;
+    if (!digits.some(b => b.h > a.h * 1.35 && b.h < a.h * 3 && b.x < a.x &&
+        Math.hypot(b.x - a.x, b.y - a.y) < a.h * 4)) continue;
+    const peers = digits.filter(b => Math.abs(b.h - a.h) < a.h * .24);
+    for (const c of peers) {
+      const dx = c.x - a.x, dy = c.y - a.y;
+      if (dx < a.h * .7 || Math.hypot(dx, dy) > a.h * 2.6 ||
+          !peers.some(b => Math.hypot(b.x - a.x - dx/2, b.y - a.y - dy/2) < a.h * .23)) continue;
+      const angle = Math.atan2(dy, dx);
+      geometry.sale = true;
+      // Rotate only the price strip, centered just left of the raised digits.
+      const rotated = straighten(image, angle, {
+        x: a.x - a.h * Math.cos(angle), y: a.y - a.h * Math.sin(angle),
+        width, height
+      });
+      const ink = components(rotated.image, true);
+      const hit = ink && raisedRupiah(ink);
+      if (!hit || hit.x <= 1 || hit.right >= rotated.image.width - 1) return;
+      return rotated.restore(hit);
+    }
+  }
+}
+
 function priceRows(parts, code, shelf = false) {
   const rows = [], hits = [];
   for (const box of parts.sort((a, b) => b.h - a.h)) {
@@ -233,7 +267,15 @@ export function quickPrice(frame, code) {
 }
 
 export function readPixels(image, code, detectTilt = true, geometry = null) {
-  let enhanced;
+  let enhanced, redParts;
+  if (geometry?.wholeView && code === 'IDR' && !geometry.detail) {
+    redParts = components(image, true);
+    const hit = redParts && salePreview(image, redParts, geometry);
+    if (hit) return hit;
+    // Fetch sharper pixels for the small suffix before doing a full-frame
+    // contrast pass and a second rotation at thumbnail resolution.
+    if (geometry.sale && Math.max(image.width, image.height) <= 600) return null;
+  }
   if (geometry?.wholeView) {
     // Detached currency marks can share a baseline with much larger digits.
     // Relax the small-print exclusion only for multiple complete grouped prices.
@@ -273,7 +315,8 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
   }
   // Avoid running several full-resolution passes on the same camera frame.
   if (geometry?.detail) return null;
-  const redParts = components(image, true), darkParts = components(image, false);
+  if (redParts === undefined) redParts = components(image, true);
+  const darkParts = components(image, false);
   if (!redParts && !darkParts) return null;
   if (detectTilt) {
     const redAngle = baselineAngle(redParts || []);

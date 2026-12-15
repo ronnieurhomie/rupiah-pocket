@@ -1,5 +1,5 @@
 import {trackPrices} from './price-tracking.js';
-import {startMobileReader, mobileAvailable, mobileLoading, readMobile} from './mobile-reader.js';
+import {shutdown as stopMobileReader, startMobileReader, mobileAvailable, mobileLoading, readMobile} from './mobile-reader.js';
 import {cameraPrice, pricesOnLine} from './prices.js';
 
 import {prepareShelf, checkInkDigits} from './shelf.js';
@@ -44,7 +44,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   const dialog = document.getElementById('scanner'), video = document.getElementById('preview');
   const status = document.getElementById('scan-status'), results = document.getElementById('scan-results');
   const markers = document.getElementById('price-markers');
-  let session, amount = null;
+  let session, idleTimer, amount = null;
   const still = document.getElementById('locked-frame');
   const retry = document.getElementById('retry-camera');
   let resumeOnReturn = false;
@@ -206,6 +206,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     clearTimeout(session.holdTimer);
     clearTimeout(session.reconnectTimer);
     clearTimeout(session.openTimeout);
+    // Safari may defer reclaiming canvas backing stores across camera opens.
+    for (const canvas of session.buffers || []) canvas.width = canvas.height = 1;
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
     if (session.worker && !session.busy) {
       session.worker.onmessage = null;
@@ -213,6 +215,13 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       readyWorker.onerror = clearReadyWorker;
     } else session.worker?.terminate();
     session = null;
+    // Keep workers warm across quick reopens but release their WASM heaps
+    // when the user has left the scanner.
+    idleTimer = setTimeout(() => {
+      clearReadyWorker();
+      stopMobileReader();
+      if (activeWorker) discardReader();
+    }, 10000);
     clearTimeout(timer);
     clearTimeout(runQuickTimer);
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
@@ -326,6 +335,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   if (readyWorker) readyWorker.onerror = clearReadyWorker;
   async function start(recovering = false) {
     if (session) return;
+    clearTimeout(idleTimer);
     if (!dialog.open) {
       onOpen();
       dialog.showModal();
@@ -357,7 +367,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         retry.hidden = false;
       }
     };
-    let backup, warming = false;
+    let backup, warming = false, mobileStarted = 0;
     function warmBackup() {
       if (warming || backup) return;
       warming = true;
@@ -388,7 +398,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       video.muted = true;
       video.srcObject = stream;
       watchCamera(run);
-      startMobileReader();
       await video.play();
       if (session !== run) return;
       clearTimeout(run.openTimeout);
@@ -429,7 +438,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
 
-    let misses = 0, smallText = false;
+    let misses = 0, smallText = false, sale = false;
     function previewFrame() {
       clearTimeout(run.quickTimer);
       if (!run.worker || run.busy || session !== run || run.locked) return;
@@ -446,6 +455,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if (focus) resolution = run.preview?.resolution === 960 ? 1280 : 960;
       // Keep the small raised digits readable on the confirmation frame.
       else if (run.preview?.raised) resolution = run.preview.resolution === 820 ? 960 : 820;
+      else if (sale && misses % 3 !== 0) resolution = misses % 3 === 1 ? 960 : 1280;
       else if (run.multiple && run.shelfResolution) resolution = run.shelfResolution;
       else if (run.preview?.resolution >= 1600 && !run.preview.isolated) resolution = 1920;
       else if (run.preview?.isolated && run.preview.resolution >= 1600) {
@@ -460,10 +470,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const {width, height} = image;
       const mediaTime = video.currentTime;
       run.busy = true;
-      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices, small}}) => {
+      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices, small, sale: saleHint}}) => {
         run.busy = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          sale = Boolean(saleHint);
           if (small !== undefined) smallText = small;
           if (prices && !focus) {
             // Keep tap targets steady through small movements of the same labels.
@@ -557,6 +568,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     run.kickPreview = previewFrame;
     previewFrame();
     const sample = document.createElement('canvas');
+    run.buffers = [canvas, patch, snapshot, focusedFrame, thumbnail, sample];
     sample.width = 48;
     sample.height = 64;
     const sampleContext = sample.getContext('2d', {willReadFrequently: true});
@@ -587,21 +599,22 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.history = [];
           lastFocus = focus;
         }
-        // Try the small reader first without making it compete with a second
-        // inference on the same frame. Proceed immediately after a miss.
-        if (run.worker && !focus && !misses && performance.now() - run.searchStarted < 120) {
-          run.timer = setTimeout(read, 25);
+        // Let quick labels finish without allocating either full OCR runtime.
+        // A missing or stalled preview worker must never block the fallback.
+        const now = performance.now();
+        if (run.worker && !focus && now - run.searchStarted < (run.preview || sale ? 650 : 300)) {
+          run.timer = setTimeout(read, 40);
           return;
         }
-        if (!focus && !detector && mobileLoading() && performance.now() - run.searchStarted < 450) {
-          run.timer = setTimeout(read, 50);
-          return;
+        if (!mobileStarted && !detector) {
+          startMobileReader();
+          mobileStarted = now;
         }
         const useMobile = mobileAvailable() && mobileMisses < 2;
         const useNative = !useMobile && detector && !focus && !run.card;
         // Do not wait on a slow fallback download if PP-OCR becomes ready.
         if (!useMobile && !useNative && !backup && mobileLoading()) {
-          warmBackup();
+          if (now - mobileStarted > 1800) warmBackup();
           run.timer = setTimeout(read, 50);
           return;
         }

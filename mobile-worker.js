@@ -44,8 +44,12 @@ async function run(session, pixels, width, height) {
     }
   }
   const input = new ort.Tensor('float32', values, [1, 3, height, width]);
-  const output = await session.run({[session.inputNames[0]]: input});
-  return output[session.outputNames[0]];
+  try {
+    const output = await session.run({[session.inputNames[0]]: input});
+    return output[session.outputNames[0]];
+  } finally {
+    input.dispose();
+  }
 }
 
 // Fit an oriented rectangle around each connected island of text probability.
@@ -105,8 +109,10 @@ function decode(output) {
   return {text: text.trim(), confidence: 100 * confidence / Math.max(1, text.length)};
 }
 
+const frame = new OffscreenCanvas(1, 1);
 async function recognize(image, code) {
-  const frame = new OffscreenCanvas(image.width, image.height);
+  if (frame.width !== image.width) frame.width = image.width;
+  if (frame.height !== image.height) frame.height = image.height;
   frame.getContext('2d').putImageData(image, 0, 0);
   const scale = Math.min(1, 352 / Math.max(image.width, image.height));
   const width = surface.width = Math.ceil(image.width * scale / 32) * 32;
@@ -115,6 +121,7 @@ async function recognize(image, code) {
   const map = await run(detector, context.getImageData(0,0,width,height).data, width, height);
   const lines = [];
   const boxes = regions(map.data, width, height);
+  map.dispose();
   if (!boxes.length) return [];
   // Prioritize large text. Small print on product labels is often metadata.
   const prominent = Math.max(...boxes.map(box => box.h));
@@ -136,6 +143,7 @@ async function recognize(image, code) {
   for (const line of lines) {
     const output = await run(recognizer, line.pixels, line.cols, 48);
     Object.assign(line, decode(output));
+    output.dispose();
   }
   return classifyPrices(lines, code);
 }
