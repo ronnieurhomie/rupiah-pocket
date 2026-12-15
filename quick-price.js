@@ -1,0 +1,143 @@
+// A small digit classifier provides a first reading while the full OCR reader starts.
+// Only an unambiguous, complete price is eligible. Full OCR verifies every lock.
+import {layers} from './glyph-model.js';
+import {printedPrice} from './prices.js';
+
+const alphabet = '0123456789Rp$€£¥K?';
+const weights = layers.map(layer => Float32Array.from(atob(layer.bytes), byte => {
+  const signed = (byte.charCodeAt(0) << 24) >> 24;
+  return signed * layer.scale;
+}));
+
+function dense(input, weights, count, relu) {
+  const output = weights.slice(input.length * count);
+  for (let i = 0; i < input.length; i++) {
+    const value = input[i];
+    if (!value) continue;
+    for (let j = 0; j < count; j++) output[j] += value * weights[i * count + j];
+  }
+  return relu ? output.map(x => Math.max(0, x)) : output;
+}
+
+function glyph(queue, size, stride, box) {
+  const width = box.right - box.x, height = box.bottom - box.y;
+  const input = new Float32Array(193);
+  // Accumulate pixel area into the same normalized grid used during training.
+  for (let k = 0; k < size; k++) {
+    const i = queue[k], x = i % stride - box.x, y = Math.floor(i / stride) - box.y;
+    const x0 = x * 12 / width, x1 = (x + 1) * 12 / width;
+    const y0 = y * 16 / height, y1 = (y + 1) * 16 / height;
+    for (let row = Math.floor(y0); row < y1 && row < 16; row++) {
+      for (let col = Math.floor(x0); col < x1 && col < 12; col++) {
+        input[row * 12 + col] += (Math.min(col + 1, x1) - Math.max(col, x0)) *
+          (Math.min(row + 1, y1) - Math.max(row, y0));
+      }
+    }
+  }
+  input[192] = Math.min(2, width / height);
+  const scores = dense(dense(input, weights[0], 64, true), weights[1], alphabet.length, false);
+  const best = Math.max(...scores);
+  const probability = 1 / scores.reduce((sum, score) => sum + Math.exp(score - best), 0);
+  const symbol = alphabet[scores.indexOf(best)];
+  // Two enclosed ink loops independently support an otherwise ambiguous eight.
+  if (symbol === '8' && probability > .70 && probability < .90 &&
+      twoLoops(queue, size, stride, box)) return symbol;
+  return probability >= .90 ? symbol : '?';
+}
+
+function twoLoops(points, count, stride, box) {
+  const w = box.right - box.x + 2, h = box.bottom - box.y + 2;
+  const cells = new Uint8Array(w * h), queue = new Int32Array(cells.length);
+  for (let k = 0; k < count; k++) {
+    const i = points[k];
+    cells[(Math.floor(i / stride) - box.y + 1) * w + i % stride - box.x + 1] = 1;
+  }
+  let holes = 0;
+  for (let i = 0; i < cells.length; i++) {
+    if (cells[i]) continue;
+    queue[0] = i;
+    cells[i] = 1;
+    let length = 1;
+    for (let head = 0; head < length; head++) {
+      const at = queue[head];
+      for (const n of [at - w, at + w, at % w ? at - 1 : -1, at % w < w - 1 ? at + 1 : -1]) {
+        if (cells[n] === 0) { cells[n] = 1; queue[length++] = n; }
+      }
+    }
+    if (i && length >= w * h * .025) holes++;
+  }
+  return holes === 2;
+}
+
+function components(image, red) {
+  const {width, height, data} = image;
+  const mask = new Uint8Array(width * height), queue = new Int32Array(mask.length);
+  for (let i = 0; i < mask.length; i++) {
+    const j = i * 4, r = data[j], g = data[j + 1], b = data[j + 2];
+    mask[i] = red ? r > 80 && Math.max(g, b) < r * .58 : Math.max(r, g, b) < 115;
+  }
+  const parts = [];
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    let x0 = width, y0 = height, right = 0, bottom = 0, size = 1;
+    mask[i] = 0;
+    queue[0] = i;
+    for (let head = 0; head < size; head++) {
+      const at = queue[head], x = at % width, y = Math.floor(at / width);
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y);
+      right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
+      if (x && mask[at - 1]) { mask[at - 1] = 0; queue[size++] = at - 1; }
+      if (x + 1 < width && mask[at + 1]) { mask[at + 1] = 0; queue[size++] = at + 1; }
+      if (mask[at - width]) { mask[at - width] = 0; queue[size++] = at - width; }
+      if (mask[at + width]) { mask[at + width] = 0; queue[size++] = at + width; }
+    }
+    const h = bottom - y0, w = right - x0;
+    if (h < 2 || w < 2 || size < 4 || h > height * .45 || w > width * .25) continue;
+    if (parts.length >= 180) return null;
+    const box = {x: x0, y: y0, right, bottom, h};
+    box.char = h >= 10 && w < h * 1.6 ? glyph(queue, size, width, box) : '?';
+    parts.push(box);
+  }
+  return parts;
+}
+
+function priceRows(parts, code) {
+  const rows = [], hits = [];
+  for (const box of parts.sort((a, b) => b.h - a.h)) {
+    const row = rows.find(r => Math.abs(box.bottom - r.bottom) < r.h * .36 && box.h <= r.h * 1.2);
+    if (row) row.boxes.push(box);
+    else rows.push({h: box.h, bottom: box.bottom, boxes: [box]});
+  }
+  for (const {h, boxes} of rows) {
+    if (h < 12) continue;
+    const groups = [];
+    for (const b of boxes.sort((a, b) => a.x - b.x)) {
+      const last = groups.at(-1);
+      if (!last || b.x - last.at(-1).right > h * .8) groups.push([b]);
+      else last.push(b);
+    }
+    for (const group of groups) {
+      const text = group.map(b => b.h < h * .3 && b.right - b.x < h * .28 ? '.' : b.char).join('');
+      // A bare integer could be an item number, a weight or a barcode.
+      if (!/^(?:Rp|[$€£¥])?\d+(?:\.\d{2,3})+\.?$|^(?:Rp|[$€£¥])\d+$/.test(text)) continue;
+      // A number beside a separate code or unit needs the full text reader.
+      const left = group[0].x, right = group.at(-1).right;
+      if (boxes.some(b => !group.includes(b) && b.x < right + h * 2 && b.right > left - h * 2)) continue;
+      const amount = printedPrice(text, code);
+      if (amount !== null) hits.push({amount, x: group[0].x, right: group.at(-1).right,
+        y: Math.min(...group.map(b => b.y)), bottom: Math.max(...group.map(b => b.bottom))});
+    }
+  }
+  return hits;
+}
+
+export function quickPrice(frame, code) {
+  const context = frame.getContext('2d', {willReadFrequently: true});
+  const image = context.getImageData(0, 0, frame.width, frame.height);
+  const redParts = components(image, true), darkParts = components(image, false);
+  if (!redParts || !darkParts) return null;
+  const red = priceRows(redParts, code);
+  const dark = priceRows(darkParts, code);
+  const hits = red.concat(dark);
+  return hits.length === 1 ? {...hits[0], red: red.length === 1} : null;
+}
