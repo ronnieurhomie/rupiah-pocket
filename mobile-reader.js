@@ -9,7 +9,7 @@ export function shutdown() {
   pending?.(null);
 }
 
-export function startMobileReader() {
+export function startMobileReader(lowMemory = false) {
   if (worker || typeof OffscreenCanvas === 'undefined') return;
   try {
     worker = new Worker(new URL('./mobile-worker.js', import.meta.url), {type: 'module'});
@@ -19,14 +19,15 @@ export function startMobileReader() {
       else if (data.ready) ready = true;
       else pending?.(data.prices);
     };
-    worker.postMessage({});
+    worker.postMessage({lowMemory});
   } catch {
     shutdown();
   }
 }
 
 export function mobileLoading() {
-  return Boolean(worker && !ready);
+  // A rapid reopen can arrive before the previous frame finishes.
+  return Boolean(worker && (!ready || pending));
 }
 
 export function mobileAvailable() {

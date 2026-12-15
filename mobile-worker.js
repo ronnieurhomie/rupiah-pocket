@@ -4,8 +4,8 @@ import {classifyPrices} from './price-context.js';
 
 const asset = name => new URL('./vendor/mobile/' + name, import.meta.url).href;
 let ort, detector, recognizer, alphabet;
-async function initialize() {
-  const gpu = await navigator.gpu?.requestAdapter().catch(() => null);
+async function initialize(lowMemory) {
+  const gpu = !lowMemory && await navigator.gpu?.requestAdapter().catch(() => null);
   ort = gpu ? await import('./vendor/mobile/ort.webgpu.min.mjs')
             : await import('./vendor/mobile/ort.wasm.min.mjs');
   ort.env.wasm.numThreads = 1;
@@ -152,7 +152,7 @@ self.onmessage = async ({data}) => {
   try {
     if (data.image) self.postMessage({prices: await recognize(data.image, data.code)});
     else {
-      await initialize();
+      await initialize(data.lowMemory);
       self.postMessage({ready: true});
     }
   } catch (error) {

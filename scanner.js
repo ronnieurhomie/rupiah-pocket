@@ -5,6 +5,8 @@ import {cameraPrice, pricesOnLine} from './prices.js';
 import {prepareShelf, checkInkDigits} from './shelf.js';
 
 const holdMs = 1500;
+const mobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
 function capture(video, canvas, maxSide = 960, focus = null) {
@@ -49,6 +51,20 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   let resumeOnReturn = false;
   let retries = 0;
   let previousLock;
+  const tintScores = {};
+  const tintKey = 'pocket-sale-contrast';
+  try {
+    const saved = JSON.parse(localStorage.getItem(tintKey));
+    for (const tint of [0, .06, -.06, -.025]) {
+      if (Number.isFinite(saved?.[tint])) tintScores[tint] = saved[tint];
+    }
+  } catch {}
+  function rememberContrast(tint) {
+    // Only explicit selections train the filter order. Never store pixels or amounts.
+    for (const key in tintScores) tintScores[key] *= .8;
+    tintScores[tint] = (tintScores[tint] || 0) + 1;
+    try { localStorage.setItem(tintKey, JSON.stringify(tintScores)); } catch {}
+  }
   function canAutoLock(run, price) {
     // Reopening can deliver a few frames from the previous scene. The
     // conversion and manual selection stay available while the lens settles.
@@ -87,8 +103,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (!run.held) pinPrices(run);
     run.held = false;
     amount = previousLock = price;
+    let selected = false;
     for (const button of markers.children) {
-      button.hidden = Number(button.value) !== price;
+      button.hidden = selected || Number(button.value) !== price;
+      if (!button.hidden) selected = true;
       button.disabled = true;
       button.setAttribute('aria-pressed', String(!button.hidden));
     }
@@ -102,7 +120,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   }
   markers.addEventListener('click', event => {
     const button = event.target.closest('button');
-    if (button) lock(Number(button.value));
+    if (!button) return;
+    if (button.dataset.tint !== undefined) rememberContrast(button.dataset.tint);
+    lock(Number(button.value));
   });
   nextTag.addEventListener('click', async () => {
     const run = session;
@@ -189,6 +209,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const button = existing.get(key) || document.createElement('button');
       existing.delete(key);
       button.dataset.key = key;
+      if (price.tint !== undefined) button.dataset.tint = price.tint;
+      else delete button.dataset.tint;
       button.value = price.amount;
       button.dataset.price = sourceCode() + ' ' + price.amount.toLocaleString('en-US');
       button.setAttribute('aria-label', 'Convert ' + sourceCode() + ' ' + price.amount);
@@ -219,6 +241,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     // Safari may defer reclaiming canvas backing stores across camera opens.
     for (const canvas of session.buffers || []) canvas.width = canvas.height = 1;
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
+    if (mobileDevice && activeWorker) discardReader();
     if (session.worker && !session.busy) {
       session.worker.onmessage = session.worker.onmessageerror = null;
       readyWorker = session.worker;
@@ -260,7 +283,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     }, 6000);
     const request = navigator.mediaDevices.getUserMedia({
       audio: false,
-      video: {facingMode: {ideal: 'environment'}, width: {ideal: recovering ? 1280 : 1920},
+      video: {facingMode: {ideal: 'environment'}, frameRate: {ideal: 24}, width: {ideal: recovering ? 1280 : 1920},
         height: {ideal: recovering ? 720 : 1080}}
     });
     const stream = await request;
@@ -437,6 +460,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       }
     };
     let backup, warming = false, mobileStarted = 0;
+    let lastInference = -Infinity;
     function warmBackup() {
       if (warming || backup) return;
       warming = true;
@@ -476,7 +500,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
 
-    let misses = 0, smallText = false, sale = false;
+    let misses = 0, smallText = false, sale = false, lastDetail = -Infinity;
+    let lastPreviewTime = -1;
     let readerRestarts = 0;
     function resetPreview(worker) {
       if (session !== run || run.worker !== worker) return;
@@ -492,7 +517,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     function previewFrame() {
       clearTimeout(run.quickTimer);
       if (!run.worker || run.busy || session !== run || run.locked || run.waitingForFrame) return;
-      if (performance.now() < run.fullUntil || video.paused || video.readyState < 2) {
+      if (lastPreviewTime === video.currentTime || performance.now() < run.fullUntil || video.paused || video.readyState < 2) {
         run.quickTimer = setTimeout(previewFrame, 85);
         return;
       }
@@ -513,6 +538,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       } else if (!run.preview && (misses % 4 === 3 || (smallText && misses % 2 === 1))) {
         resolution = 1920;
       }
+      // A busy background used to trigger a full 1920px read every other
+      // frame. Keep detail reads available but bound their allocation rate.
+      if (resolution >= 1600 && !run.preview && !run.multiple) {
+        if (performance.now() - lastDetail < 700) resolution = 820;
+        else lastDetail = performance.now();
+      }
       const crop = focus && {...focus, w: [.68, .38, .9][misses % 3]};
       let region, image;
       try {
@@ -525,6 +556,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       }
       const {width, height} = image;
       const mediaTime = video.currentTime;
+      lastPreviewTime = mediaTime;
       run.busy = true;
       const worker = run.worker;
       worker.onerror = worker.onmessageerror = () => resetPreview(worker);
@@ -547,26 +579,33 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
                   Math.abs(parseFloat(button.style.left) / 100 - price.x / width) < .025 &&
                   Math.abs(parseFloat(button.style.top) / 100 - price.y / height) < .025;
               });
+            const samePrice = prices.every(p => p.amount === prices[0].amount);
+            if (stable && samePrice && mediaTime > run.shelfTime &&
+                performance.now() - run.searchStarted >= 180 && canAutoLock(run, prices[0].amount)) {
+              lock(prices[0].amount);
+              return;
+            }
+            run.shelfTime = mediaTime;
             run.shelfResolution = resolution;
             run.multiple = true;
             if (stable) {
               deferHold(run);
-              run.quickTimer = setTimeout(previewFrame, 75);
+              run.quickTimer = setTimeout(previewFrame, resolution >= 1600 ? 250 : 90);
               return;
             }
             run.replacement = null;
             run.preview = run.card = run.lineTilt = null;
             run.history = [];
             run.method = null;
-            amount = null;
+            amount = samePrice ? prices[0].amount : null;
             display();
             markPrices(prices, thumbnail);
             status.textContent = 'Tap the price to lock';
-            run.quickTimer = setTimeout(previewFrame, 75);
+            run.quickTimer = setTimeout(previewFrame, resolution >= 1600 ? 250 : 90);
             return;
           }
           if (run.multiple) {
-            run.quickTimer = setTimeout(previewFrame, 75);
+            run.quickTimer = setTimeout(previewFrame, resolution >= 1600 ? 250 : 90);
             return;
           }
           if (redInk && run.preferred !== 2 && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
@@ -600,7 +639,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             }
             run.preview = {amount, x, y, resolution, raised: preview.raised, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
-            markPrices([{amount, x, y, right: x + run.preview.w, bottom: y + run.preview.h}],
+            markPrices([{amount, tint: preview.tint, x, y, right: x + run.preview.w, bottom: y + run.preview.h}],
               {width: 1, height: 1});
             run.method = null;
             // On reopen the camera may present the last tag for a few frames.
@@ -619,10 +658,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             misses++;
           }
         }
-        run.quickTimer = setTimeout(previewFrame, 32);
+        run.quickTimer = setTimeout(previewFrame, misses > 5 ? 100 : 32);
       };
       try {
-        worker.postMessage({image, code, detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
+        worker.postMessage({image, code, tintScores, detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
       } catch { resetPreview(worker); }
     }
     run.kickPreview = previewFrame;
@@ -667,15 +706,24 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           return;
         }
         if (!mobileStarted && !detector) {
-          startMobileReader();
+          // Keep only one heavyweight OCR engine resident on a phone.
+          if (!mobileDevice || !reader) startMobileReader(mobileDevice);
           mobileStarted = now;
         }
-        const useMobile = mobileAvailable() && mobileMisses < 2;
+        if (mobileDevice && mobileLoading() && now - mobileStarted >= 8000 && !run.hasInferred) stopMobileReader();
+        if (mobileDevice && mobileAvailable() && mobileMisses >= 3 && (focus || run.lineTilt || run.card)) {
+          stopMobileReader();
+        }
+        const useMobile = mobileAvailable() && (mobileDevice || mobileMisses < 2);
         const useNative = !useMobile && detector && !focus && !run.card;
         // Do not wait on a slow fallback download if PP-OCR becomes ready.
         if (!useMobile && !useNative && !backup && mobileLoading()) {
-          if (now - mobileStarted > 1800) warmBackup();
+          if (!mobileDevice && now - mobileStarted > 1800) warmBackup();
           run.timer = setTimeout(read, 50);
+          return;
+        }
+        if (mobileDevice && now - lastInference < 160) {
+          run.timer = setTimeout(read, 160 - (now - lastInference));
           return;
         }
         const engine = useMobile || useNative ? null : backup || await prepareReader().catch(readerError);
@@ -694,17 +742,19 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         const scene = sceneSample();
         // After trying the available modes, save the expensive read for new
         // camera content. A periodic retry still catches subpixel changes.
-        if (!focus && !inkBox && !run.preview && previousMiss && pass >= 6 &&
+        if (!focus && !inkBox && !run.preview && previousMiss && (pass >= 6 || mobileMisses >= 3) &&
             performance.now() - missAt < 750 && !changed(scene, previousMiss)) {
           run.timer = setTimeout(read, 60);
           return;
         }
+        lastInference = performance.now();
         const mediaTime = video.currentTime;
         const size = pass % 3 === 2 || focus || inkBox || run.verifyLarge ? 1280 : 860;
         capture(video, canvas, size);
         const method = inkBox ? 2 : verifyBox ? run.preferred : (run.preferred + pass) % 3;
         let prices = [];
         if (useMobile) {
+          run.hasInferred = true;
           prices = await readMobile(canvas, code) || [];
           if (session !== run || run.locked || version !== run.version) return;
           if (prices.length) {
