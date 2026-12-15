@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {parseSourceAmount, printedPrice, pricesOnLine, convertAmount} from './prices.js';
 for (const [price, code, value] of [
+  ['Rp 4.480.','IDR',4480], ['Ｒｐ ４．４８０．','IDR',4480], ["4’480",'IDR',4480],
   ['“18. 520','IDR',18520], ['18. 52 0','IDR',null],
   ['Rp 18. 520','IDR',18520], ['18 . 520','IDR',18520], ['23.950','IDR',23950],
   ['Kopi Rp25.000','IDR',25000], ['25.000,-','IDR',25000], ['25K','IDR',25000],

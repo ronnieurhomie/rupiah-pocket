@@ -19,7 +19,9 @@ export function convertAmount(amount, source, target, rates) {
 // Read one complete price. A single separator before three digits usually groups
 // thousands, except for currencies with three decimal places.
 export function printedPrice(raw, code) {
-  let line = raw.trim();
+  let line = raw.normalize('NFKC').trim()
+    .replace(/(\d[.,]\s*\d{3})\s*[.·]$/, '$1')
+    .replace(/(\d)['’](?=\d{3}(?:\D|$))/g, '$1 ');
   if (code === 'IDR') line = line.replace(/^[“”‘’"'`]+\s*(?=\d{1,3}[.,]\s*\d{3}\b)/, '').replace(/(\d)\s*([.,])\s+(?=\d{3}(?:\D|$))/g, '$1$2');
   let multiplier = 1;
   if (code === 'IDR') {
@@ -54,7 +56,7 @@ export function pricesOnLine(words, code) {
   const text = words.map(word => word.text).join(' ');
   const value = printedPrice(text, code);
   function candidate(amount, first, last) {
-    return {amount, x: first.bbox.x0, y: Math.min(first.bbox.y0, last.bbox.y0),
+    return {amount, marked: /[\p{Sc}\p{L}.,]/u.test(text), x: first.bbox.x0, y: Math.min(first.bbox.y0, last.bbox.y0),
       right: last.bbox.x1, bottom: Math.max(first.bbox.y1, last.bbox.y1),
       confidence: Math.min(first.confidence, last.confidence)};
   }
