@@ -19,7 +19,19 @@ export function convertAmount(amount, source, target, rates) {
 // Read one complete price. A single separator before three digits usually groups
 // thousands, except for currencies with three decimal places.
 export function printedPrice(raw, code) {
-  const text = raw.trim().replace(new RegExp('^' + code + '\\s*|\\s*' + code + '$', 'gi'), '').trim();
+  let line = raw.trim();
+  let multiplier = 1;
+  if (code === 'IDR') {
+    // Accept a menu label before an explicitly marked price, but never pick
+    // one number out of a line containing several prices or quantities.
+    line = line.replace(/^[\p{L}][\p{L} '&()-]*?\s+(?=(?:Rp\.?|IDR)\s*\d)/iu, '')
+      .replace(/,\s*[-–—]\s*$/, '').trim();
+    if (/\d\s*(?:k|rb|ribu)$/i.test(line)) {
+      multiplier = 1000;
+      line = line.replace(/\s*(?:k|rb|ribu)$/i, '');
+    }
+  }
+  const text = line.replace(new RegExp('^' + code + '\\s*|\\s*' + code + '$', 'gi'), '').trim();
   const marks = {IDR: 'Rp\\.?', EUR: '€', GBP: '£', JPY: '¥', CNY: '[¥￥]', INR: '₹', MYR: 'RM', TWD: 'NT\\$|\\$'};
   const symbol = marks[code] || new Intl.NumberFormat('en', {style: 'currency', currency: code, currencyDisplay: 'narrowSymbol'}).formatToParts(1).find(p => p.type === 'currency').value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let digits = text.replace(new RegExp('^(?:' + symbol + ')\\s*|\\s*(?:' + symbol + ')$', 'gi'), '').trim();
@@ -32,6 +44,6 @@ export function printedPrice(raw, code) {
   const whole = decimal ? digits.slice(0, -fraction.length - 1) : digits;
   if (!/^\d+$|^\d{1,3}([.,])\d{3}(?:\1\d{3})*$/.test(whole)) return null;
   if (decimal && whole.includes(digits[whole.length])) return null;
-  const amount = Number(whole.replace(/[.,]/g, '') + (decimal ? '.' + fraction : ''));
+  const amount = Number(whole.replace(/[.,]/g, '') + (decimal ? '.' + fraction : '')) * multiplier;
   return amount <= 1e15 ? amount : null;
 }
