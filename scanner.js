@@ -48,6 +48,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   const retry = document.getElementById('retry-camera');
   let resumeOnReturn = false;
   let retries = 0;
+  let previousLock;
+  function canAutoLock(run, price) {
+    // Reopening can deliver a few frames from the previous scene. The
+    // conversion and manual selection stay available while the lens settles.
+    return price !== previousLock || performance.now() - run.searchStarted >= 500;
+  }
   const nextTag = document.getElementById('next-tag');
   const help = document.getElementById('scan-help');
   const scanHelp = help.textContent;
@@ -80,7 +86,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (!run || (run.locked && !run.held)) return;
     if (!run.held) pinPrices(run);
     run.held = false;
-    amount = price;
+    amount = previousLock = price;
     for (const button of markers.children) {
       button.hidden = Number(button.value) !== price;
       button.disabled = true;
@@ -603,7 +609,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
               performance.now() - previous.time < 600 && Math.hypot(previous.x - x, previous.y - y) < .045;
             run.preview.matches = agrees ? previous.matches + 1 : 1;
             const twoScales = agrees && preview.isolated && previous.isolated && previous.resolution !== resolution;
-            if (performance.now() - run.searchStarted >= 180 && !run.verifyLarge &&
+            if (performance.now() - run.searchStarted >= 180 && canAutoLock(run, amount) && !run.verifyLarge &&
                 (twoScales || run.preview.matches >= 3)) {
               lock(amount);
               return;
@@ -806,7 +812,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           const independentMatch = choice.confidence >= 80 && run.preview?.amount === choice.amount &&
             Math.abs(mediaTime - run.preview.mediaTime) >= .015 && performance.now() - run.preview.time <= 500 &&
             Math.hypot(choice.x / canvas.width - run.preview.x, choice.y / canvas.height - run.preview.y) < .1;
-          if (independentMatch || matches.length >= (choice.confidence >= 80 ? 2 : 3)) {
+          if (canAutoLock(run, choice.amount) && (independentMatch || matches.length >= (choice.confidence >= 80 ? 2 : 3))) {
             lock(choice.amount);
             return;
           }
