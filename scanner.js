@@ -29,13 +29,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   }
   function stop() {
     if (!session) return;
-    const {stream, worker, timer, frame} = session;
+    const {stream, timer, frame} = session;
     session = null;
     clearTimeout(timer);
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
-    worker?.terminate();
     amount = null;
     display();
   }
@@ -44,16 +43,52 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     stop();
     status.textContent = message;
   }
-  async function prepareReader(run) {
-    const {default: OCR} = await import('./vendor/ocr/tesseract.js');
-    if (session !== run) return;
-    const worker = await OCR.createWorker('eng', 1, {workerPath: asset('worker.min.js'),
-      corePath: asset('tesseract-core-lstm.wasm.js'), langPath: asset(''), workerBlobURL: false,
-      errorHandler: () => fail(run, 'Price reader unavailable. Open the scanner online and try again.')});
-    if (session !== run) { worker.terminate(); return; }
-    run.worker = worker;
-    await worker.setParameters({tessedit_pageseg_mode: OCR.PSM.SINGLE_LINE});
-    return worker;
+  let reader, activeWorker;
+  function discardReader() {
+    reader = null;
+    activeWorker?.terminate();
+    activeWorker = null;
+  }
+  function prepareReader() {
+    if (reader) return reader;
+    // The worker can report an error without rejecting its active job.
+    let rejectJob;
+    const failure = new Promise((_, reject) => { rejectJob = reject; });
+    const initialize = async () => {
+      const {default: OCR} = await import('./vendor/ocr/tesseract.js');
+      const worker = await OCR.createWorker('eng', 1, {workerPath: asset('worker.min.js'),
+        corePath: asset('tesseract-core-lstm.wasm.js'), langPath: asset(''), workerBlobURL: false,
+        errorHandler: error => {
+          rejectJob(error);
+          discardReader();
+        }});
+      activeWorker = worker;
+      await worker.setParameters({tessedit_pageseg_mode: OCR.PSM.SINGLE_LINE});
+      // A quick close/reopen can overlap the last frame of the previous scan.
+      let lastJob = Promise.resolve();
+      return canvas => {
+        const job = lastJob.then(() => new Promise((resolve, reject) => {
+          rejectJob = reject;
+          worker.recognize(canvas).then(resolve, reject);
+        }));
+        lastJob = job.catch(() => {});
+        return job;
+      };
+    };
+    reader = Promise.race([initialize(), failure]).catch(error => {
+      discardReader();
+      throw error;
+    });
+    return reader;
+  }
+  // Warm only the OCR engine. Camera access still starts on an explicit tap.
+  if (!window.TextDetector && !navigator.connection?.saveData) {
+    const warm = () => {
+      if (!document.hidden && (!navigator.serviceWorker || navigator.serviceWorker.controller)) prepareReader().catch(() => {});
+    };
+    navigator.serviceWorker?.addEventListener('controllerchange', warm, {once: true});
+    if (window.requestIdleCallback) window.requestIdleCallback(warm, {timeout: 1000});
+    else setTimeout(warm, 100);
   }
   async function start() {
     onOpen();
@@ -69,8 +104,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     let detector;
     try { if (window.TextDetector) detector = new TextDetector(); } catch {}
     const readerError = () => fail(run, 'Price reader unavailable. Open the scanner online and try again.');
-    let reader;
-    const fallback = () => reader ||= prepareReader(run).catch(readerError);
+    const fallback = () => prepareReader().catch(readerError);
     if (!detector) fallback();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}}});
@@ -84,30 +118,31 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       return;
     }
     if (session !== run) return;
-    status.textContent = detector ? 'Looking for a ' + code + ' price…' : 'Starting price reader…';
+    status.textContent = detector ? 'Center one ' + code + ' price in the frame' : 'Starting price reader…';
     const canvas = document.createElement('canvas');
     const guide = dialog.querySelector('.scan-frame');
-    let previous, lastSeen = 0;
+    let previous, lastSeen = 0, nativeMisses = 0;
     async function read() {
       if (session !== run) return;
       try {
-        const worker = detector ? null : await fallback();
-        if (session !== run || (!detector && !worker)) return;
+        const engine = detector ? null : await fallback();
+        if (session !== run || (!detector && !engine)) return;
         capture(video, canvas, guide);
         let found = null, confident = false;
         if (detector) {
           try {
             const lines = await detector.detect(canvas);
             const prices = lines.map(line => printedPrice(line.rawValue, code)).filter(value => value !== null);
-            if (prices.length === 1) { found = prices[0]; confident = true; }
+            if (prices.length === 1) { found = prices[0]; confident = true; nativeMisses = 0; }
+            else if (++nativeMisses >= 5) detector = null;
           } catch {
             detector = null;
             if (session === run) run.timer = setTimeout(read, 0);
             return;
           }
         } else {
-          const {data} = await worker.recognize(canvas);
-          if (data.confidence >= 55) found = printedPrice(data.text, code);
+          const {data} = await engine(canvas);
+          if (data.confidence >= 35) found = printedPrice(data.text, code);
           confident = data.confidence >= 80;
         }
         if (session !== run) return;
@@ -119,7 +154,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           amount = null;
         }
         previous = found;
-        const message = amount === null ? 'Looking for a ' + code + ' price…' : 'Read ' + code + ' ' + amount.toLocaleString('en-US');
+        const message = amount === null ? 'Center one ' + code + ' price in the frame' : 'Read ' + code + ' ' + amount.toLocaleString('en-US');
         if (status.textContent !== message) status.textContent = message;
         display();
         // Align the next read with fresh camera pixels when the browser supports it.
