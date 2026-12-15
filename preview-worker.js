@@ -2,7 +2,8 @@ import {readPixels} from './quick-price.js';
 import {inkOnCard} from './tag-region.js';
 
 self.onmessage = ({data: {image, code}}) => {
-  let preview = readPixels(image, code);
+  const geometry = {};
+  let preview = readPixels(image, code, true, geometry);
   const card = !preview || preview.red ? inkOnCard(image) : null;
   if (card && !preview) {
     // Retry on the entire card, keeping currency marks, units and other prices
@@ -18,5 +19,5 @@ self.onmessage = ({data: {image, code}}) => {
     if (hit?.red) preview = {...hit, x: x + hit.x, y: y + hit.y,
       right: x + hit.right, bottom: y + hit.bottom};
   }
-  self.postMessage({preview, card});
+  self.postMessage({preview, card, angle: geometry.angle, redInk: geometry.redInk});
 };

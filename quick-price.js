@@ -1,5 +1,6 @@
 // A small digit classifier provides a first reading while the full OCR reader starts.
 // Only an unambiguous, complete price is eligible. Full OCR verifies every lock.
+import {baselineAngle, straighten} from './tilt.js';
 import {layers} from './glyph-model.js';
 import {printedPrice} from './prices.js';
 
@@ -157,9 +158,19 @@ export function quickPrice(frame, code) {
   return readPixels(context.getImageData(0, 0, frame.width, frame.height), code);
 }
 
-export function readPixels(image, code) {
+export function readPixels(image, code, detectTilt = true, geometry = null) {
   const redParts = components(image, true), darkParts = components(image, false);
   if (!redParts || !darkParts) return null;
+  if (detectTilt) {
+    const redAngle = baselineAngle(redParts);
+    const angle = redAngle || baselineAngle(darkParts);
+    if (geometry) { geometry.angle = angle; geometry.redInk = Boolean(redAngle); }
+    if (angle) {
+      const rotated = straighten(image, angle);
+      const hit = readPixels(rotated.image, code, false);
+      if (hit) return rotated.restore(hit);
+    }
+  }
   const red = priceRows(redParts, code);
   const dark = priceRows(darkParts, code);
   const hits = red.concat(dark);

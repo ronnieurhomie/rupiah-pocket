@@ -95,6 +95,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     session.history = [];
     session.preview = null;
     session.card = null;
+    session.lineTilt = null;
     session.fullUntil = 0;
     session.verifyLarge = false;
     session.searchStarted = performance.now();
@@ -263,10 +264,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const {width, height} = image;
       const mediaTime = video.currentTime;
       pending = true;
-      run.worker.onmessage = ({data: {preview, card}}) => {
+      run.worker.onmessage = ({data: {preview, card, angle, redInk}}) => {
         pending = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          if (redInk && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
+          run.lineTilt = angle ? {angle, redInk, time: performance.now()} : null;
           run.card = card && !focus ? {...card, time: performance.now()} : null;
           const x = preview && region.x + preview.x / width * region.w;
           const y = preview && region.y + preview.y / height * region.h;
@@ -281,7 +284,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
               run.preferred = preview.red ? 2 : 0;
               pass = 0;
             }
-            run.preview = {amount, x, y, w: (preview.right - preview.x) / width * region.w,
+            run.preview = {amount, x, y, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
             misses = 0;
           } else {
@@ -337,10 +340,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         const verifyBox = !detector && !focus && hint && run.history.length && !run.verifyLarge &&
           performance.now() - hint.time < 450 && run.history.every(p => !p || p.amount === hint.amount)
           ? {x: hint.x + hint.w / 2, y: hint.y + hint.h / 2,
-             w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
+             angle: hint.angle, w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
         const card = !focus && !verifyBox && run.card && performance.now() - run.card.time < 600 &&
           (!run.history.some(Boolean) || run.lastCardRead) && pass % 3 !== 2 ? run.card : null;
-        const inkBox = card ? {x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
+        const inkBox = card ? {angle: run.lineTilt?.angle || card.angle, x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
           w: card.right - card.x, h: card.bottom - card.y} : null;
         const scene = sceneSample();
         // After trying the available modes, save the expensive read for new
@@ -376,7 +379,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
         } else {
           const redInk = method === 2;
-          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox, redInk);
+          const tilt = run.lineTilt && performance.now() - run.lineTilt.time < 800
+            ? run.lineTilt.angle : 0;
+          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox, redInk, pass % 3 === 1, tilt);
           if (method === 1) reduceLabelColor(patch);
           const {data} = await engine(patch, Boolean(inkBox));
           for (const block of data.blocks || []) {
