@@ -2,7 +2,7 @@
 // scans and drop frames while the previous camera session is finishing.
 let worker, pending, ready = false;
 
-function shutdown() {
+export function shutdown() {
   worker?.terminate();
   worker = null;
   ready = false;

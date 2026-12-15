@@ -53,17 +53,18 @@ export function baselineAngle(parts) {
 
 // Counter-rotate the pixels before recognition, then map the four corners of a
 // detected price back into the original camera coordinates.
-export function straighten(image, angle) {
+export function straighten(image, angle, crop) {
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const w = image.width, h = image.height;
-  const width = Math.ceil(w * Math.abs(cos) + h * Math.abs(sin));
-  const height = Math.ceil(w * Math.abs(sin) + h * Math.abs(cos));
+  const centerX = crop?.x ?? w / 2, centerY = crop?.y ?? h / 2;
+  const width = crop?.width ?? Math.ceil(w * Math.abs(cos) + h * Math.abs(sin));
+  const height = crop?.height ?? Math.ceil(w * Math.abs(sin) + h * Math.abs(cos));
   const data = new Uint8ClampedArray(width * height * 4);
   data.fill(255);
   for (let y = 0; y < height; y++) {
     const dy = y + .5 - height / 2;
-    let sx = (.5 - width / 2) * cos - dy * sin + w / 2;
-    let sy = (.5 - width / 2) * sin + dy * cos + h / 2;
+    let sx = (.5 - width / 2) * cos - dy * sin + centerX;
+    let sy = (.5 - width / 2) * sin + dy * cos + centerY;
     for (let x = 0; x < width; x++, sx += cos, sy += sin) {
       if (sx < 0 || sy < 0 || sx >= w || sy >= h) continue;
       const from = (Math.floor(sy) * w + Math.floor(sx)) * 4, to = (y * width + x) * 4;
@@ -72,7 +73,7 @@ export function straighten(image, angle) {
   }
   function restore(hit) {
     const cx = (hit.x + hit.right - width) / 2, cy = (hit.y + hit.bottom - height) / 2;
-    const x = w / 2 + cx * cos - cy * sin, y = h / 2 + cx * sin + cy * cos;
+    const x = centerX + cx * cos - cy * sin, y = centerY + cx * sin + cy * cos;
     const hw = ((hit.right - hit.x) * Math.abs(cos) + (hit.bottom - hit.y) * Math.abs(sin)) / 2;
     const hh = ((hit.right - hit.x) * Math.abs(sin) + (hit.bottom - hit.y) * Math.abs(cos)) / 2;
     return {...hit, x: x - hw, right: x + hw, y: y - hh, bottom: y + hh, angle};
