@@ -7,7 +7,7 @@ Scan a printed price or enter an amount to compare it in up to three currencies.
 ## Use it
 
 1. Choose the price currency beside the amount. Tap a result currency to choose your comparisons.
-2. Tap **Scan price**, allow camera access, and center one price inside the frame. Hold it steady until the converted amounts appear. For a bare number or a shared symbol such as $, the price currency you selected determines the conversion.
+2. Tap **Scan price**, allow camera access, and point it at a price anywhere in the preview. When several prices are highlighted, tap the one you want to convert. For a bare number or a shared symbol such as $, the price currency you selected determines the conversion.
 3. For manual entry, use the keypad or phone keyboard. IDR keeps the thousands shortcut (`50` means Rp50,000). Other currencies use ordinary units. The scanner always reads the full printed price.
 
 For IDR, the scanner also reads formats such as `Rp25.000`, `25.000,-`, and `25K`. The camera needs HTTPS or localhost. Recognition runs on your device. Open the scanner online the first time to load the price reader. The calculator saves daily rates for offline use. Reference rates exclude bank and card fees. [ExchangeRate-API](https://www.exchangerate-api.com/) · [Fallback provider](https://github.com/fawazahmed0/exchange-api)

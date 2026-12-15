@@ -1,26 +1,67 @@
-import {printedPrice} from './prices.js';
+import {printedPrice, pricesOnLine} from './prices.js';
 
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
-function capture(video, canvas, guide) {
-  // Map the visible guide through the video's centered object-fit: cover crop.
+function capture(video, canvas) {
+  // Map the entire visible preview through the video's centered object-fit: cover crop.
   const scale = Math.max(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
-  const width = guide.offsetWidth / scale;
-  const height = guide.offsetHeight / scale;
-  const pixels = Math.min(720, Math.round(width));
+  const width = video.clientWidth / scale;
+  const height = video.clientHeight / scale;
+  const pixels = Math.max(1, Math.round(width * Math.min(1.5, 1280 / Math.max(width, height))));
   const rows = Math.max(1, Math.round(pixels * height / width));
   if (canvas.width !== pixels || canvas.height !== rows) {
     canvas.width = pixels;
     canvas.height = rows;
   }
-  canvas.getContext('2d').drawImage(video, (video.videoWidth - width) / 2,
+  canvas.getContext('2d', {willReadFrequently: true}).drawImage(video, (video.videoWidth - width) / 2,
     (video.videoHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height);
+}
+
+// On colored stickers the tag outline can be stronger than its lettering.
+// Reading the brightest color channel removes saturated backgrounds behind dark ink.
+function reduceLabelColor(canvas) {
+  const context = canvas.getContext('2d');
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  const data = pixels.data;
+  for (let i = 0; i < data.length; i += 4) {
+    const light = Math.max(data[i], data[i + 1], data[i + 2]);
+    data[i] = data[i + 1] = data[i + 2] = light;
+  }
+  context.putImageData(pixels, 0, 0);
 }
 
 export function setupScanner({onOpen, sourceCode, conversions}) {
   const dialog = document.getElementById('scanner'), video = document.getElementById('preview');
   const status = document.getElementById('scan-status'), results = document.getElementById('scan-results');
+  const markers = document.getElementById('price-markers');
   let session, amount = null;
+  markers.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || !session) return;
+    session.selected = Number(button.value);
+    amount = session.selected;
+    status.textContent = 'Read ' + sourceCode() + ' ' + amount.toLocaleString('en-US');
+    display();
+  });
+  function markPrices(prices, canvas) {
+    const existing = new Map(Array.from(markers.children, b => [b.dataset.key, b]));
+    prices.forEach((price, index) => {
+      const key = price.amount + '/' + index;
+      const button = existing.get(key) || document.createElement('button');
+      existing.delete(key);
+      button.dataset.key = key;
+      button.value = price.amount;
+      button.setAttribute('aria-label', 'Convert ' + sourceCode() + ' ' + price.amount);
+      button.className = 'price-marker';
+      button.style.left = (price.x / canvas.width * 100) + '%';
+      button.style.top = (price.y / canvas.height * 100) + '%';
+      button.style.width = ((price.right - price.x) / canvas.width * 100) + '%';
+      button.style.height = ((price.bottom - price.y) / canvas.height * 100) + '%';
+      button.setAttribute('aria-pressed', String(amount === price.amount));
+      if (!button.parentNode) markers.append(button);
+    });
+    for (const button of existing.values()) button.remove();
+  }
 
   function display() {
     const lines = amount === null ? [] : conversions(amount);
@@ -35,6 +76,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
+    markers.replaceChildren();
     amount = null;
     display();
   }
@@ -63,13 +105,13 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           discardReader();
         }});
       activeWorker = worker;
-      await worker.setParameters({tessedit_pageseg_mode: OCR.PSM.SINGLE_LINE});
+      await worker.setParameters({tessedit_pageseg_mode: OCR.PSM.SPARSE_TEXT});
       // A quick close/reopen can overlap the last frame of the previous scan.
       let lastJob = Promise.resolve();
       return canvas => {
         const job = lastJob.then(() => new Promise((resolve, reject) => {
           rejectJob = reject;
-          worker.recognize(canvas).then(resolve, reject);
+          worker.recognize(canvas, {}, {blocks: true}).then(resolve, reject);
         }));
         lastJob = job.catch(() => {});
         return job;
@@ -118,22 +160,25 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       return;
     }
     if (session !== run) return;
-    status.textContent = detector ? 'Center one ' + code + ' price in the frame' : 'Starting price reader…';
+    status.textContent = detector ? 'Looking for ' + code + ' prices…' : 'Starting price reader…';
     const canvas = document.createElement('canvas');
-    const guide = dialog.querySelector('.scan-frame');
-    let previous, lastSeen = 0, nativeMisses = 0;
+    let previous, lastSeen = 0, nativeMisses = 0, reduceColor = false;
     async function read() {
       if (session !== run) return;
       try {
         const engine = detector ? null : await fallback();
         if (session !== run || (!detector && !engine)) return;
-        capture(video, canvas, guide);
-        let found = null, confident = false;
+        capture(video, canvas);
+        let prices = [];
         if (detector) {
           try {
             const lines = await detector.detect(canvas);
-            const prices = lines.map(line => printedPrice(line.rawValue, code)).filter(value => value !== null);
-            if (prices.length === 1) { found = prices[0]; confident = true; nativeMisses = 0; }
+            for (const line of lines) {
+              const amount = printedPrice(line.rawValue, code);
+              const box = line.boundingBox;
+              if (amount !== null) prices.push({amount, confidence: 95, x: box.x, y: box.y, right: box.right, bottom: box.bottom});
+            }
+            if (prices.length) nativeMisses = 0;
             else if (++nativeMisses >= 5) detector = null;
           } catch {
             detector = null;
@@ -141,20 +186,31 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         } else {
+          if (reduceColor) reduceLabelColor(canvas);
           const {data} = await engine(canvas);
-          if (data.confidence >= 35) found = printedPrice(data.text, code);
-          confident = data.confidence >= 80;
+          for (const block of data.blocks || []) {
+            for (const paragraph of block.paragraphs) {
+              for (const line of paragraph.lines) prices.push(...pricesOnLine(line.words, code));
+            }
+          }
+          prices = prices.filter(price => price.confidence >= 35);
+          if (!prices.length) reduceColor = !reduceColor;
         }
         if (session !== run) return;
+        if (!prices.some(p => p.amount === run.selected)) run.selected = null;
+        const choice = prices.length === 1 ? prices[0] : prices.find(p => p.amount === run.selected);
+        const found = choice?.amount ?? null;
+        const confident = choice?.confidence >= 80;
         const now = performance.now();
         if (found !== null && (confident || found === previous)) {
           amount = found;
           lastSeen = now;
-        } else if (now - lastSeen > 450 || (found !== null && found !== amount)) {
+        } else if ((prices.length > 1 && !choice) || now - lastSeen > 450 || (found !== null && found !== amount)) {
           amount = null;
         }
+        markPrices(prices, canvas);
         previous = found;
-        const message = amount === null ? 'Center one ' + code + ' price in the frame' : 'Read ' + code + ' ' + amount.toLocaleString('en-US');
+        const message = prices.length > 1 && !choice ? 'Tap the price to convert' : amount === null ? 'Looking for ' + code + ' prices…' : 'Read ' + code + ' ' + amount.toLocaleString('en-US');
         if (status.textContent !== message) status.textContent = message;
         display();
         // Align the next read with fresh camera pixels when the browser supports it.
