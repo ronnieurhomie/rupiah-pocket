@@ -1,0 +1,153 @@
+// PP-OCR line detection and recognition run off the UI thread. Only model
+// assets are fetched. Camera pixels stay inside the browser.
+import {classifyPrices} from './price-context.js';
+
+const asset = name => new URL('./vendor/mobile/' + name, import.meta.url).href;
+let ort, detector, recognizer, alphabet;
+async function initialize() {
+  const gpu = await navigator.gpu?.requestAdapter().catch(() => null);
+  ort = gpu ? await import('./vendor/mobile/ort.webgpu.min.mjs')
+            : await import('./vendor/mobile/ort.wasm.min.mjs');
+  ort.env.wasm.numThreads = 1;
+  const session = async name => {
+    const response = await fetch(asset(name));
+    if (!response.ok) throw new Error('Could not load ' + name);
+    const data = await response.arrayBuffer();
+    if (gpu) {
+      try {
+        return await ort.InferenceSession.create(data, {executionProviders: ['webgpu', 'wasm']});
+      } catch { /* Some GPUs lack operators required by this model. */ }
+    }
+    return ort.InferenceSession.create(data, {executionProviders: ['wasm']});
+  };
+  const [det, rec, chars] = await Promise.all([
+    session('det.onnx'), session('rec.onnx'), fetch(asset('en.txt')).then(response => response.text())
+  ]);
+  if (chars.trimEnd().split(/\r?\n/).length !== 94) throw new Error('Invalid OCR dictionary');
+  detector = det;
+  recognizer = rec;
+  alphabet = ['', ...chars.trimEnd().split(/\r?\n/), ' ', ' '];
+}
+
+const surface = new OffscreenCanvas(1, 1);
+const context = surface.getContext('2d', {willReadFrequently: true});
+async function run(session, pixels, width, height) {
+  const size = width * height;
+  const values = new Float32Array(3 * size);
+  const detect = session === detector;
+  for (let c = 0; c < 3; c++) {
+    const mean = detect ? [.485, .456, .406][c] : .5;
+    const deviation = detect ? [.229, .224, .225][c] : .5;
+    const offset = c * size;
+    for (let i = 0; i < size; i++) {
+      values[offset + i] = (pixels[4 * i + 2 - c] / 255 - mean) / deviation;
+    }
+  }
+  const input = new ort.Tensor('float32', values, [1, 3, height, width]);
+  const output = await session.run({[session.inputNames[0]]: input});
+  return output[session.outputNames[0]];
+}
+
+// Fit an oriented rectangle around each connected island of text probability.
+// PP-OCR predicts the interior of a line, so restore its margins before reading.
+function regions(mask, width, height) {
+  const queue = new Int32Array(mask.length);
+  const boxes = [];
+  for (let start = 0; start < mask.length; start++) {
+    if (mask[start] < .3) continue;
+    let count = 1, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+    queue[0] = start;
+    mask[start] = 0;
+    for (let head = 0; head < count; head++) {
+      const i = queue[head], x = i % width, y = Math.floor(i / width);
+      sx += x; sy += y; xx += x*x; yy += y*y; xy += x*y;
+      for (const n of [x ? i-1 : -1, x+1 < width ? i+1 : -1, i-width, i+width]) {
+        if (mask[n] >= .3) {
+          mask[n] = 0;
+          queue[count++] = n;
+        }
+      }
+    }
+    if (count < 24) continue;
+    const angle = .5 * Math.atan2(2 * (xy - sx*sy/count), xx - yy - (sx*sx - sy*sy)/count);
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+    for (let j = 0; j < count; j++) {
+      const x = queue[j] % width, y = Math.floor(queue[j] / width);
+      const u = x*cos + y*sin, v = y*cos - x*sin;
+      left = Math.min(left, u); right = Math.max(right, u);
+      top = Math.min(top, v); bottom = Math.max(bottom, v);
+    }
+    const w = right-left+1, h = bottom-top+1;
+    if (w < h * 1.4 || w < 9 || h < 2 || count < .28*w*h) continue;
+    const margin = .85*w*h/(w+h);
+    const u = (left+right)/2, v = (top+bottom)/2;
+    boxes.push({cx: u*cos-v*sin, cy: u*sin+v*cos, angle,
+      w: w+2*margin, h: h+2*margin, count});
+  }
+  return boxes.sort((a,b) => b.count-a.count).slice(0, 6);
+}
+
+function decode(output) {
+  const classes = output.dims[2];
+  let text = '', confidence = 0, previous = 0;
+  for (let i = 0; i < output.data.length; i += classes) {
+    let best = 0;
+    for (let j = 1; j < classes; j++) {
+      if (output.data[i+j] > output.data[i+best]) best = j;
+    }
+    if (best && best !== previous) {
+      text += alphabet[best];
+      confidence += output.data[i+best];
+    }
+    previous = best;
+  }
+  return {text: text.trim(), confidence: 100 * confidence / Math.max(1, text.length)};
+}
+
+async function recognize(image, code) {
+  const frame = new OffscreenCanvas(image.width, image.height);
+  frame.getContext('2d').putImageData(image, 0, 0);
+  const scale = Math.min(1, 352 / Math.max(image.width, image.height));
+  const width = surface.width = Math.ceil(image.width * scale / 32) * 32;
+  const height = surface.height = Math.ceil(image.height * scale / 32) * 32;
+  context.drawImage(frame, 0, 0, image.width*scale, image.height*scale);
+  const map = await run(detector, context.getImageData(0,0,width,height).data, width, height);
+  const lines = [];
+  const boxes = regions(map.data, width, height);
+  if (!boxes.length) return [];
+  // Prioritize large text. Small print on product labels is often metadata.
+  const prominent = Math.max(...boxes.map(box => box.h));
+  for (const {cx, cy, w, h, angle} of boxes) {
+    if (h < .45 * prominent) continue;
+    const cols = surface.width = Math.min(320, Math.ceil(w/h * 6) * 8);
+    surface.height = 48;
+    context.translate(cols/2, 24);
+    context.scale(cols*scale/w, 48*scale/h);
+    context.rotate(-angle);
+    context.drawImage(frame, -cx/scale, -cy/scale);
+    const pixels = context.getImageData(0,0,cols,48).data;
+
+    const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+    const dx = (w*cos+h*sin)/2, dy = (h*cos+w*sin)/2;
+    lines.push({x: (cx-dx)/scale, y: (cy-dy)/scale,
+      right: (cx+dx)/scale, bottom: (cy+dy)/scale, pixels, cols});
+  }
+  for (const line of lines) {
+    const output = await run(recognizer, line.pixels, line.cols, 48);
+    Object.assign(line, decode(output));
+  }
+  return classifyPrices(lines, code);
+}
+
+self.onmessage = async ({data}) => {
+  try {
+    if (data.image) self.postMessage({prices: await recognize(data.image, data.code)});
+    else {
+      await initialize();
+      self.postMessage({ready: true});
+    }
+  } catch (error) {
+    self.postMessage({error: String(error)});
+  }
+};

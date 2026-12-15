@@ -60,3 +60,30 @@ const region = inkOnCard(frame);
 assert(region && region.x * frame.width <= 38 && region.right * frame.width >= 109);
 tag(184, 140);
 assert.equal(inkOnCard(frame), null);
+
+// PP-OCR may read captions and prices as separate lines.
+function label(text, y, strike = false) {
+  const pixels = new Uint8ClampedArray(96*48*4).fill(255);
+  if (strike) pixels.fill(0, 22*96*4, 25*96*4);
+  return {text, confidence: 95, x: 10, right: 106, y, bottom: y+20, pixels, cols: 96};
+}
+const {classifyPrices} = await import('./price-context.js');
+const offers = classifyPrices([label('SKU',0), label('23.950',22), label('Rp 399.000',65,true),
+  label('PRICE',100), label('299000',122), label('0000',178)], 'IDR');
+assert.deepEqual(offers.map(p => p.amount), [299000]);
+
+const {trackPrices} = await import('./price-tracking.js');
+function trackingFrame(shift) {
+  const data = new Uint8ClampedArray(180*120*4).fill(255);
+  if (shift !== null) {
+    for (let y=34; y<64; y++) {
+      for (let x=40; x<130; x++) {
+        if ((x*y)%17 < 8) data[(y*180+x+shift)*4+1] = 0;
+      }
+    }
+  }
+  return {width: 180, height: 120, getContext: () => ({getImageData: () => ({data})})};
+}
+const original = [{amount: 25000, x: 40, y: 34, right: 130, bottom: 64}];
+assert.equal(trackPrices(original, trackingFrame(0), trackingFrame(9))[0].x, 49);
+assert.deepEqual(trackPrices(original, trackingFrame(0), trackingFrame(null)), []);

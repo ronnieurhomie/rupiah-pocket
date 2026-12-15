@@ -1,3 +1,5 @@
+import {trackPrices} from './price-tracking.js';
+import {startMobileReader, mobileAvailable, mobileLoading, readMobile} from './mobile-reader.js';
 import {cameraPrice, pricesOnLine} from './prices.js';
 
 import {prepareShelf, checkInkDigits} from './shelf.js';
@@ -255,8 +257,18 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     }
 
     let detector;
+    let nativeMisses = 0, mobileMisses = 0;
     try { if (window.TextDetector) detector = new TextDetector(); } catch {}
-    const readerError = () => session === run && !run.locked && fail(run, 'Price reader unavailable. Open the scanner online and try again.');
+    const readerError = () => {
+      if (session !== run || run.locked) return;
+      // A missing fallback download must not close a working local scanner.
+      if (mobileAvailable() || mobileLoading()) {
+        mobileMisses = 0;
+        run.timer = setTimeout(read, 300);
+      } else if (!run.worker) {
+        fail(run, 'Price reader unavailable. Open the scanner online and try again.');
+      }
+    };
     const fallback = () => prepareReader().catch(readerError);
 
     try {
@@ -266,6 +278,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       });
       if (session !== run) { stream.getTracks().forEach(track => track.stop()); return; }
       run.stream = stream;
+      startMobileReader();
       const track = stream.getVideoTracks()[0];
       if (track.getCapabilities?.().focusMode?.includes('continuous')) {
         track.applyConstraints({advanced: [{focusMode: 'continuous'}]}).catch(() => {});
@@ -289,7 +302,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if ([0, 1, 2].includes(saved)) run.preferred = saved;
     } catch {}
     let pass = 0, lastFocus;
-    let nativeMisses = 0;
     const focusedFrame = document.createElement('canvas');
     const thumbnail = document.createElement('canvas');
     // Preview has its own clock: an empty OCR result must never delay the next
@@ -474,17 +486,24 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.history = [];
           lastFocus = focus;
         }
-        const useNative = detector && !focus && !run.card;
-        const engine = useNative ? null : await fallback();
-        if (session !== run || version !== run.version || (!useNative && !engine)) return;
+        // Avoid downloading two OCR engines on startup. The lightweight
+        // preview reader keeps working while the mobile model initializes.
+        if (!focus && !detector && mobileLoading() && performance.now() - run.searchStarted < 1800) {
+          run.timer = setTimeout(read, 50);
+          return;
+        }
+        const useMobile = mobileAvailable() && mobileMisses < 2;
+        const useNative = !useMobile && detector && !focus && !run.card;
+        const engine = useMobile || useNative ? null : await fallback();
+        if (session !== run || version !== run.version || (!useMobile && !useNative && !engine)) return;
         const hint = run.preview;
         // A full scene read has already ruled out competing candidates. Verify
         // the next matching preview on fresh pixels around the digits themselves.
-        const verifyBox = !detector && !focus && hint && run.history.length && !run.verifyLarge &&
+        const verifyBox = !useMobile && !detector && !focus && hint && run.history.length && !run.verifyLarge &&
           performance.now() - hint.time < 450 && run.history.every(p => !p || p.amount === hint.amount)
           ? {x: hint.x + hint.w / 2, y: hint.y + hint.h / 2,
              angle: hint.angle, w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
-        const card = !focus && !verifyBox && run.card && performance.now() - run.card.time < 600 &&
+        const card = !useMobile && !focus && !verifyBox && run.card && performance.now() - run.card.time < 600 &&
           (!run.history.some(Boolean) || run.lastCardRead) && pass % 3 !== 2 ? run.card : null;
         const inkBox = card ? {x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
           w: card.right - card.x, h: card.bottom - card.y} : null;
@@ -497,7 +516,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           return;
         }
         const mediaTime = video.currentTime;
-        capture(video, canvas, (pass % 3 === 2) || focus || inkBox || run.verifyLarge ? 1280 : 860);
+        const size = pass % 3 === 2 || focus || inkBox || run.verifyLarge ? 1280 : 860;
+        capture(video, canvas, size);
         if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
           snapshot.width = canvas.width;
           snapshot.height = canvas.height;
@@ -505,7 +525,15 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         snapshot.getContext('2d').drawImage(canvas, 0, 0);
         const method = inkBox ? 2 : verifyBox ? run.preferred : (run.preferred + pass) % 3;
         let prices = [];
-        if (useNative) {
+        if (useMobile) {
+          prices = await readMobile(canvas, code) || [];
+          if (session !== run || run.locked || version !== run.version) return;
+          if (prices.length) {
+            capture(video, snapshot, size);
+            prices = trackPrices(prices, canvas, snapshot);
+          }
+          mobileMisses = prices.length ? 0 : mobileMisses + 1;
+        } else if (useNative) {
           try {
             const lines = await detector.detect(canvas);
             for (const line of lines) {
@@ -521,6 +549,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         } else {
+          mobileMisses = 0;
           const redInk = method === 2;
           const orientation = run.lineTilt && performance.now() - run.lineTilt.time < 800 ? run.lineTilt : null;
           let tilt = orientation?.angle || card?.angle || 0;
@@ -545,17 +574,17 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             prices = prices.filter(p => p.right - p.x >= card.inkWidth * canvas.width * .65 &&
               p.bottom - p.y >= card.inkHeight * canvas.height * .4);
           }
-          if (focus) {
-            // Ignore the old price above the tap, or a neighboring product number.
-            const tx = focus.x * canvas.width, ty = focus.y * canvas.height;
-            const margin = Math.min(canvas.width, canvas.height) * .06;
-            prices = prices.filter(p => tx >= p.x - margin && tx <= p.right + margin &&
-              ty >= p.y - margin && ty <= p.bottom + margin);
-          }
-          if (!prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022 || focus)) pass++;
         }
         if (session !== run || version !== run.version || run.locked) return;
         if (focus !== run.focus || performance.now() < run.multipleUntil) { run.timer = setTimeout(read, 0); return; }
+        if (focus) {
+          const tx = focus.x * canvas.width, ty = focus.y * canvas.height;
+          const margin = Math.min(canvas.width, canvas.height) * .06;
+          prices = prices.filter(p => tx >= p.x - margin && tx <= p.right + margin &&
+            ty >= p.y - margin && ty <= p.bottom + margin);
+          if (useMobile && !prices.length) mobileMisses = 2;
+        }
+        if (!useMobile && !useNative && !prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022 || focus)) pass++;
         if (verifyBox && (!prices.length || prices.some(p => p.amount !== hint.amount))) {
           run.verifyLarge = true;
           run.timer = setTimeout(read, 0);
@@ -591,7 +620,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.replacement = null;
           run.preview = null;
         }
-        run.method = useNative ? null : method;
+        run.method = useNative || useMobile ? null : method;
         if (prices.length) {
           if (still.width !== snapshot.width || still.height !== snapshot.height) {
             still.width = snapshot.width;
