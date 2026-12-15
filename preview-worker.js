@@ -19,5 +19,5 @@ self.onmessage = ({data: {image, code}}) => {
     if (hit?.red) preview = {...hit, x: x + hit.x, y: y + hit.y,
       right: x + hit.right, bottom: y + hit.bottom};
   }
-  self.postMessage({preview, card, angle: geometry.angle, redInk: geometry.redInk});
+  self.postMessage({preview, card, ...geometry});
 };
