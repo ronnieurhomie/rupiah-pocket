@@ -19,6 +19,7 @@ with sync_playwright() as pw:
     };
     window.TextDetector = class { async detect() { return []; } };
     window.Worker = class {
+      constructor(url) { if (!url.pathname.endsWith('/preview-worker.js')) throw Error('Worker unavailable'); }
       postMessage({image}) {
         const amount = window.readings.shift();
         const preview = amount && {amount, x: image.width*.3, right: image.width*.7,
