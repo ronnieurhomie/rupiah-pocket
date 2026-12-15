@@ -52,10 +52,33 @@ export function printedPrice(raw, code) {
   return amount <= 1e15 ? amount : null;
 }
 
+// Parsing a number is separate from deciding whether a camera reading
+// represents money. Product IDs and barcode fragments can be printed large.
+export function cameraPrice(raw, code) {
+  const text = raw.normalize('NFKC').trim();
+  const label = /^(?:price|harga|sale price|harga jual)\b\s*:?\s*/i;
+  const token = text.replace(label, '');
+  const amount = printedPrice(token, code);
+  if (amount === null || amount <= 0) return null;
+
+  // After parsing, letters or symbols can only come from a recognized
+  // currency, shorthand (25K), menu price or unit price (5000/kg).
+  if (token !== text || /[\p{Sc}\p{L}]/u.test(token)) return amount;
+
+  // An isolated integer or a space-separated barcode has no price context.
+  // Rupiah shelf prices use grouped thousands, sometimes followed by ,00.
+  if (code === 'IDR') {
+    const grouped = token.replace(/^[“”‘’"'`]+\s*/, '').replace(/\s*([.,’'])\s*/g, '$1');
+    return /^[1-9]\d{0,2}(?:[.,’']\d{3})+(?:[.,]00|[.·]|,[-–—])?$/i.test(grouped)
+      ? amount : null;
+  }
+  return /\d[.,’']\d/.test(token) ? amount : null;
+}
+
 export function pricesOnLine(words, code) {
   if (!words.length) return [];
   const text = words.map(word => word.text).join(' ');
-  const value = printedPrice(text, code);
+  const value = cameraPrice(text, code);
   function candidate(amount, first, last) {
     return {amount, marked: /[\p{Sc}\p{L}.,]/u.test(text), x: first.bbox.x0, y: Math.min(first.bbox.y0, last.bbox.y0),
       right: last.bbox.x1, bottom: Math.max(first.bbox.y1, last.bbox.y1),
@@ -68,7 +91,7 @@ export function pricesOnLine(words, code) {
     for (let end = Math.min(words.length, i + 3); end > i; end--) {
       const token = words.slice(i, end).map(w => w.text).join(' ');
       if (!/[\p{L}\p{Sc}]/u.test(token)) continue;
-      const amount = printedPrice(token, code);
+      const amount = cameraPrice(token, code);
       if (amount === null) continue;
       prices.push(candidate(amount, words[i], words[end - 1]));
       i = end - 1;

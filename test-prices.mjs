@@ -1,6 +1,6 @@
 import {inkOnCard} from './tag-region.js';
 import assert from 'node:assert/strict';
-import {parseSourceAmount, printedPrice, pricesOnLine, convertAmount} from './prices.js';
+import {parseSourceAmount, cameraPrice, printedPrice, pricesOnLine, convertAmount} from './prices.js';
 for (const [price, code, value] of [
   ['Rp 4.480.','IDR',4480], ['Ｒｐ ４．４８０．','IDR',4480], ["4’480",'IDR',4480],
   ['Rp 23.950 / kg','IDR',23950], ['25K per buah','IDR',25000], ['15.000 / 12','IDR',null],
@@ -27,6 +27,19 @@ function words(text) {
 }
 assert.deepEqual(pricesOnLine(words('2 cups Rp15.000 Rp32.000'), 'IDR').map(p => p.amount), [15000, 32000]);
 assert.deepEqual(pricesOnLine(words('Item 42'), 'IDR'), []);
+const clothingTag = ['417971.05', '0000', '1 77498 50000 5', 'XS / TP',
+  '417971', 'EG ARCH TNY', 'PRICE', 'Rp 299.000,00'];
+assert.deepEqual(clothingTag.flatMap(line => pricesOnLine(words(line), 'IDR')).map(p => p.amount), [299000]);
+for (const line of ['417971059', '0003', '417971-05', '77498', '50000', '0000', 'Rp 0', '1 774 985 000 005']) {
+  assert.equal(cameraPrice(line, 'IDR'), null, line);
+}
+for (const [line, code, amount] of [
+  ['Rp299000', 'IDR', 299000], ['Harga 299000', 'IDR', 299000],
+  ['PRICE: 299000', 'IDR', 299000], ['299.000,00', 'IDR', 299000],
+  ['18. 520', 'IDR', 18520], ['25K', 'IDR', 25000], ['4.480.', 'IDR', 4480],
+  ['7.200', 'IDR', 7200], ['15.000', 'IDR', 15000], ['12.50', 'USD', 12.5],
+  ['¥500', 'JPY', 500], ['0000', 'USD', null]
+]) assert.equal(cameraPrice(line, code), amount, line);
 assert.equal(pricesOnLine(words('Coffee $ 12.50'), 'USD')[0].x, 40);
 console.log('Price scanning and cross-currency checks passed');
 
