@@ -87,19 +87,32 @@ function twoLoops(points, count, stride, box) {
   return holes === 2;
 }
 
+// The worker processes one frame at a time. Reuse its largest scratch
+// buffers instead of allocating several megabytes on every camera frame.
+let maskBuffer = new Uint8Array(0);
+let queue = new Int32Array(0);
+let sums = new Uint32Array(0);
+
 function components(image, red, local = false, fine = false, detail = false) {
   const {width, height, data} = image;
-  const mask = new Uint8Array(width * height), queue = new Int32Array(mask.length);
+  const pixelCount = width * height;
+  if (maskBuffer.length < pixelCount) {
+    maskBuffer = new Uint8Array(pixelCount);
+    queue = new Int32Array(pixelCount);
+  }
+  const mask = maskBuffer.subarray(0, pixelCount);
   // Estimate the paper brightness around each pixel for faded and shadowed tags.
   // An integral image keeps the local average a constant-time lookup per pixel.
   // A smaller neighborhood separates blurred adjacent strokes on a retry.
   const radius = fine ? 5 : 15;
   const contrast = fine ? 12 : 16;
   const stride = width + 1;
-  const sums = local ? new Uint32Array(stride * (height + 1)) : null;
   if (local) {
+    if (sums.length < stride * (height + 1)) sums = new Uint32Array(stride * (height + 1));
+    sums.fill(0, 0, stride);
     for (let y = 0; y < height; y++) {
       let sum = 0;
+      sums[(y + 1) * stride] = 0;
       for (let x = 0; x < width; x++) {
         const j = (y * width + x) * 4;
         sum += Math.max(data[j], data[j + 1], data[j + 2]);
