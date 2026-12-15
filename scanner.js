@@ -310,6 +310,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       let resolution = verifySmall || misses % 3 === 2 ? 820 : 600;
       // Alternate between detail and context without moving the viewfinder.
       if (focus) resolution = run.preview?.resolution === 960 ? 1280 : 960;
+      // Keep the small raised digits readable on the confirmation frame.
+      else if (run.preview?.raised) resolution = run.preview.resolution === 820 ? 960 : 820;
       else if (run.multipleUntil && run.shelfResolution) resolution = run.shelfResolution;
       else if (run.preview?.resolution >= 1600 && !run.preview.isolated) resolution = 1920;
       else if (run.preview?.isolated && run.preview.resolution >= 1600) {
@@ -398,7 +400,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
               run.preferred = preview.red ? 2 : 0;
               pass = 0;
             }
-            run.preview = {amount, x, y, resolution, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
+            run.preview = {amount, x, y, resolution, raised: preview.raised, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
             const frame = focus ? focusedFrame : thumbnail;
             still.width = frame.width;
