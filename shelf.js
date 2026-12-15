@@ -64,7 +64,10 @@ export function prepareShelf(frame, patch, focus, redInk) {
     const pixels = image.data;
     for (let i = 0; i < pixels.length; i += 4) {
       const red = pixels[i] - Math.max(pixels[i + 1], pixels[i + 2]);
-      const value = Math.max(0, 255 - Math.max(0, red - 8) * 5);
+      // Normalize against the red channel so warm paper and brown shelf
+      // backgrounds fade while saturated marker strokes stay legible.
+      const dominance = red / Math.max(1, pixels[i]);
+      const value = 255 * (1 - Math.min(1, Math.max(0, (dominance - .27) / .24)));
       pixels[i] = pixels[i + 1] = pixels[i + 2] = value;
     }
   }
@@ -91,4 +94,42 @@ export function prepareShelf(frame, patch, focus, redInk) {
     const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
     return {...price, x: Math.min(...xs), y: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys)};
   };
+}
+
+// Hand lettering can make the right edge of an eight look like a three to OCR.
+// Verify both enclosed counters in the isolated ink before accepting that change.
+function hasTwoCounters(canvas, {x0, y0, x1, y1}) {
+  const width = x1 - x0, height = y1 - y0;
+  if (height < 14 || width < 6 || width > height || width * height > 80000) return false;
+  const {data} = canvas.getContext('2d').getImageData(x0, y0, width, height);
+  const seen = new Uint8Array(width * height);
+  const queue = new Int32Array(seen.length);
+  const centers = [];
+  for (let i = 0; i < seen.length; i++) {
+    if (seen[i] || data[i * 4] < 160) continue;
+    let count = 1, sum = 0, edge = false;
+    seen[i] = 1;
+    queue[0] = i;
+    for (let head = 0; head < count; head++) {
+      const at = queue[head], x = at % width, y = Math.floor(at / width);
+      sum += y;
+      if (!x || x === width - 1 || !y || y === height - 1) edge = true;
+      for (const n of [x > 0 ? at - 1 : -1, x + 1 < width ? at + 1 : -1, at - width, at + width]) {
+        if (n >= 0 && n < seen.length && !seen[n] && data[n * 4] >= 160) {
+          seen[n] = 1;
+          queue[count++] = n;
+        }
+      }
+    }
+    if (!edge && count >= seen.length * .025) centers.push(sum / count / height);
+  }
+  return centers.length === 2 && centers[0] < .48 && centers[1] > .52;
+}
+
+export function checkInkDigits(words, canvas) {
+  return words.map(word => {
+    if (!/^[\d.,]+$/.test(word.text) || !word.text.includes('3') || !word.symbols?.length) return word;
+    const text = word.symbols.map(s => s.text === '3' && hasTwoCounters(canvas, s.bbox) ? '8' : s.text).join('');
+    return {...word, text};
+  });
 }

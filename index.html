@@ -58,8 +58,8 @@
   </dialog>
   <dialog id="scanner" aria-labelledby="scan-title">
     <header><h2 id="scan-title">Scan price</h2><button id="scan-close" autofocus>Close</button></header>
-    <p>Tap a highlighted price to convert, or tap an unread label for a closer scan.</p>
-    <div class="viewfinder"><video id="preview" autoplay playsinline muted></video><div id="price-markers"></div><button id="whole-view" hidden>Scan whole view</button></div>
+    <p>Hold on a tag to lock its price. Tap a price to choose it.</p>
+    <div class="viewfinder"><video id="preview" autoplay playsinline muted></video><canvas id="locked-frame" hidden></canvas><div id="price-markers"></div><button id="whole-view" hidden>Scan whole view</button><button id="next-tag" hidden>Scan next tag</button></div>
     <p id="scan-status" role="status"></p>
     <div id="scan-results" aria-live="polite"></div>
   </dialog>

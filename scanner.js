@@ -1,6 +1,6 @@
 import {printedPrice, pricesOnLine} from './prices.js';
 
-import {prepareShelf} from './shelf.js';
+import {prepareShelf, checkInkDigits} from './shelf.js';
 
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
@@ -37,19 +37,54 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   const status = document.getElementById('scan-status'), results = document.getElementById('scan-results');
   const markers = document.getElementById('price-markers');
   let session, amount = null;
+  const still = document.getElementById('locked-frame');
+  const nextTag = document.getElementById('next-tag');
+  function lock(price) {
+    const run = session;
+    if (!run || run.locked) return;
+    run.locked = true;
+    run.version++;
+    clearTimeout(run.timer);
+    if (run.frame !== undefined) video.cancelVideoFrameCallback(run.frame);
+    video.pause();
+    amount = price;
+    // Keep only the selected target on the exact image used for recognition.
+    still.hidden = false;
+    for (const button of markers.children) {
+      button.hidden = Number(button.value) !== price;
+      button.disabled = true;
+      button.setAttribute('aria-pressed', String(!button.hidden));
+    }
+    if (run.method !== null) {
+      run.preferred = run.method;
+      try { localStorage.setItem('pocket-reader-' + sourceCode(), String(run.method)); } catch {}
+    }
+    wholeView.hidden = true;
+    nextTag.hidden = false;
+    status.textContent = 'Locked · ' + sourceCode() + ' ' + price.toLocaleString('en-US');
+    display();
+  }
   markers.addEventListener('click', event => {
     const button = event.target.closest('button');
-    if (!button || !session) return;
-    session.selected = Number(button.value);
-    amount = session.selected;
-    status.textContent = 'Read ' + sourceCode() + ' ' + amount.toLocaleString('en-US');
-    display();
+    if (button) lock(Number(button.value));
+  });
+  nextTag.addEventListener('click', async () => {
+    const run = session;
+    if (!run?.locked) return;
+    run.locked = false;
+    run.version++;
+    nextTag.hidden = still.hidden = true;
+    focusAt(null);
+    try {
+      await video.play();
+      if (session === run) run.read();
+    } catch { fail(run, 'Camera unavailable. Close and reopen the scanner.'); }
   });
   const wholeView = document.getElementById('whole-view');
   function focusAt(point) {
-    if (!session) return;
+    if (!session || session.locked) return;
+    session.history = [];
     session.focus = point;
-    session.selected = null;
     amount = null;
     markers.replaceChildren();
     wholeView.hidden = !point;
@@ -94,7 +129,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
-    wholeView.hidden = true;
+    wholeView.hidden = nextTag.hidden = still.hidden = true;
+    still.width = still.height = 1;
     markers.replaceChildren();
     amount = null;
     display();
@@ -154,7 +190,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   async function start() {
     onOpen();
     dialog.showModal();
-    const run = session = {};
+    const run = session = {version: 0, history: [], method: null};
     const code = sourceCode();
     status.textContent = 'Opening camera for ' + code + ' prices…';
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -182,22 +218,34 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     status.textContent = detector ? 'Looking for ' + code + ' prices…' : 'Starting price reader…';
     const canvas = document.createElement('canvas');
     const patch = document.createElement('canvas');
+    const snapshot = document.createElement('canvas');
+    run.preferred = 0;
+    try {
+      const saved = Number(localStorage.getItem('pocket-reader-' + code));
+      if ([0, 1, 2].includes(saved)) run.preferred = saved;
+    } catch {}
     let pass = 0, lastFocus;
-    let previous, lastSeen = 0, nativeMisses = 0, reduceColor = false;
+    let nativeMisses = 0;
     async function read() {
-      if (session !== run) return;
+      if (session !== run || run.locked) return;
+      const version = run.version;
       try {
         const focus = run.focus;
         if (focus !== lastFocus) {
           pass = 0;
-          reduceColor = false;
-          previous = null;
+          run.history = [];
           lastFocus = focus;
         }
         const useNative = detector && !focus;
         const engine = useNative ? null : await fallback();
-        if (session !== run || (!useNative && !engine)) return;
+        if (session !== run || version !== run.version || (!useNative && !engine)) return;
         capture(video, canvas);
+        if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
+          snapshot.width = canvas.width;
+          snapshot.height = canvas.height;
+        }
+        snapshot.getContext('2d').drawImage(canvas, 0, 0);
+        const method = (run.preferred + pass) % 3;
         let prices = [];
         if (useNative) {
           try {
@@ -205,9 +253,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             for (const line of lines) {
               const amount = printedPrice(line.rawValue, code);
               const box = line.boundingBox;
-              if (amount !== null) prices.push({amount, confidence: 95, x: box.x, y: box.y, right: box.right, bottom: box.bottom});
+              if (amount !== null) prices.push({amount, marked: /[\p{Sc}\p{L}.,]/u.test(line.rawValue), confidence: 95, x: box.x, y: box.y, right: box.right, bottom: box.bottom});
             }
-            if (prices.length) nativeMisses = 0;
+            if (prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022)) nativeMisses = 0;
             else if (++nativeMisses >= 5) detector = null;
           } catch {
             detector = null;
@@ -215,13 +263,16 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         } else {
-          const redInk = code === 'IDR' && pass % 3 === 2;
+          const redInk = method === 2;
           const restore = prepareShelf(canvas, patch, focus, redInk);
-          if (reduceColor && !redInk) reduceLabelColor(patch);
+          if (method === 1) reduceLabelColor(patch);
           const {data} = await engine(patch);
           for (const block of data.blocks || []) {
             for (const paragraph of block.paragraphs) {
-              for (const line of paragraph.lines) prices.push(...pricesOnLine(line.words, code));
+              for (const line of paragraph.lines) {
+                const words = redInk ? checkInkDigits(line.words, patch) : line.words;
+                prices.push(...pricesOnLine(words, code));
+              }
             }
           }
           prices = prices.filter(price => price.confidence >= 35).map(restore);
@@ -232,31 +283,45 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             prices = prices.filter(p => tx >= p.x - margin && tx <= p.right + margin &&
               ty >= p.y - margin && ty <= p.bottom + margin);
           }
-          if (!prices.length) { reduceColor = !reduceColor; pass++; }
+          if (!prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022 || focus)) pass++;
         }
-        if (session !== run) return;
+        if (session !== run || version !== run.version || run.locked) return;
         if (focus !== run.focus) { run.timer = setTimeout(read, 0); return; }
-        if (!prices.some(p => p.amount === run.selected)) run.selected = null;
-        const choice = prices.length === 1 ? prices[0] : prices.find(p => p.amount === run.selected);
-        const found = choice?.amount ?? null;
-        const confident = choice?.confidence >= 80;
-        const now = performance.now();
-        if (found !== null && (confident || found === previous)) {
-          amount = found;
-          lastSeen = now;
-        } else if ((prices.length > 1 && !choice) || now - lastSeen > 450 || (found !== null && found !== amount)) {
-          amount = null;
+        // Keep other plausible prices selectable. Small unmarked inventory
+        // numbers beneath a much larger marked price are usually shelf metadata.
+        const markedHeight = Math.max(0, ...prices.filter(p => p.marked).map(p => p.bottom - p.y));
+        prices = prices.filter(p => p.marked || p.bottom - p.y >= markedHeight * .5);
+        run.method = useNative ? null : method;
+        if (prices.length) {
+          if (still.width !== snapshot.width || still.height !== snapshot.height) {
+            still.width = snapshot.width;
+            still.height = snapshot.height;
+          }
+          still.getContext('2d').drawImage(snapshot, 0, 0);
         }
         markPrices(prices, canvas);
-        previous = found;
-        const message = prices.length > 1 && !choice ? 'Tap the price to convert' : amount === null ? 'Looking for ' + code + ' prices…' : 'Read ' + code + ' ' + amount.toLocaleString('en-US');
+        const choice = prices.length === 1 ? prices[0] : null;
+        if (prices.length > 1) run.history = [];
+        run.history.push(choice);
+        if (run.history.length > 4) run.history.shift();
+        if (choice && (focus || choice.marked || choice.bottom - choice.y >= canvas.height * .022)) {
+          const tolerance = Math.max(choice.right - choice.x, canvas.width * .08);
+          const matches = run.history.filter(p => p && p.amount === choice.amount &&
+            Math.hypot(p.x - choice.x, p.y - choice.y) <= tolerance);
+          if (matches.length >= (choice.confidence >= 80 ? 2 : 3)) {
+            lock(choice.amount);
+            return;
+          }
+        }
+        const message = prices.length > 1 ? 'Tap the price to lock' :
+          choice ? 'Confirming ' + code + ' ' + choice.amount.toLocaleString('en-US') + '…' : 'Looking for ' + code + ' prices…';
         if (status.textContent !== message) status.textContent = message;
-        display();
         // Align the next read with fresh camera pixels when the browser supports it.
         if (video.requestVideoFrameCallback) run.frame = video.requestVideoFrameCallback(read);
         else run.timer = setTimeout(read, 32);
-      } catch { readerError(); }
+      } catch { if (version === run.version && !run.locked) readerError(); }
     }
+    run.read = read;
     await read();
   }
   document.getElementById('scan').addEventListener('click', start);
