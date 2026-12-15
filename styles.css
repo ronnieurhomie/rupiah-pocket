@@ -136,11 +136,18 @@ dialog button { min-height: 44px; padding: 0; border-radius: 8px; color: var(--a
 #source { min-height: 42px; font: inherit; font-weight: 600; border: 0; color: var(--accent); background: transparent; }
 .amount-tools { grid-template-columns: minmax(0,1fr) auto 44px 44px; }
 .amount #scan { padding: 0 12px; background: #e7efe8; }
-#scanner { height: auto; max-height: 95dvh; overflow-y: auto; }
+#scanner {
+  inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: 100%; margin: 0;
+  padding: max(8px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  border-radius: 0; overflow-y: auto;
+}
+#scanner[open] { display: grid; grid-template-rows: auto auto minmax(100px, 1fr) auto auto; gap: 8px; }
+#scanner h2, #scanner p { margin: 0; }
+#scan-results { min-height: 1.5em; }
 #scanner header { display: flex; justify-content: space-between; align-items: center; }
 #scanner h2 { font-size: 18px; }
 #scanner p { color: var(--secondary); font-size: 14px; }
 .viewfinder { position: relative; overflow: hidden; border-radius: 12px; background: #17231d; }
-.viewfinder video { display: block; width: 100%; height: min(32vh,240px); object-fit: cover; }
-.scan-frame { position: absolute; inset: 32% 8%; border: 2px solid white; border-radius: 6px; box-shadow: 0 0 0 100vmax #0005; }
+.viewfinder video { display: block; width: 100%; position: absolute; inset: 0; height: 100%; object-fit: cover; }
+.scan-frame { position: absolute; left: 4%; right: 4%; top: 50%; transform: translateY(-50%); height: clamp(60px, 18%, 120px); border: 2px solid white; border-radius: 6px; box-shadow: 0 0 0 100vmax #0005; }
 #scan-results { font-size: 20px; line-height: 1.5; font-variant-numeric: tabular-nums; }
