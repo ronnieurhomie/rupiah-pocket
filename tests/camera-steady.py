@@ -50,9 +50,9 @@ with sync_playwright() as pw:
       }).observe(document.querySelector('#scanner'), {subtree:true, childList:true, attributes:true});
       window.readings.push(23900);
     }""")
-    page.wait_for_timeout(850)
+    page.wait_for_timeout(2200)
+    assert page.locator("#scan-status").inner_text() == "Tap the price to confirm"
     assert not page.evaluate('window.blinked')
-    page.evaluate('window.readings.push(23950)')
     marker.click()
     assert page.locator('#scan-status').inner_text() == 'Locked · IDR 23,950'
     assert marker.get_attribute('data-conversion') == label
@@ -60,5 +60,7 @@ with sync_playwright() as pw:
     page.click('#next-tag')
     assert not page.locator('#scan-results').inner_text()
     assert not marker.count()
+    page.evaluate("window.readings = Array(15).fill(18520)")
+    page.wait_for_function("document.querySelector('#scan-status').textContent === 'Locked · IDR 18,520'", timeout=4000)
     print('Conversion held through misses, one wrong frame and lock, then cleared on Scan next tag.')
     browser.close()

@@ -30,7 +30,7 @@ assert.deepEqual(pricesOnLine(words('Item 42'), 'IDR'), []);
 const clothingTag = ['417971.05', '0000', '1 77498 50000 5', 'XS / TP',
   '417971', 'EG ARCH TNY', 'PRICE', 'Rp 299.000,00'];
 assert.deepEqual(clothingTag.flatMap(line => pricesOnLine(words(line), 'IDR')).map(p => p.amount), [299000]);
-for (const line of ['417971059', '0003', '417971-05', '77498', '50000', '0000', 'Rp 0', '1 774 985 000 005']) {
+for (const line of ['417971059', '0003', '417971-05', '77498', '50000', '0000', 'Rp 0', 'Rp 3', 'Rp 32', '1 774 985 000 005']) {
   assert.equal(cameraPrice(line, 'IDR'), null, line);
 }
 for (const [line, code, amount] of [

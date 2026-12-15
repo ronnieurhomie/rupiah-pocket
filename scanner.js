@@ -48,21 +48,41 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   const still = document.getElementById('locked-frame');
   const retry = document.getElementById('retry-camera');
   let resumeOnReturn = false;
-  let recoveryTimes = [];
+  let retries = 0;
   const nextTag = document.getElementById('next-tag');
-  function lock(price) {
-    const run = session;
-    if (!run || run.locked) return;
-    run.locked = true;
+  // Keep the exact frame behind the markers if live confirmation is interrupted.
+  function freeze(run) {
+    clearTimeout(run.holdTimer);
+    clearTimeout(run.reconnectTimer);
+    run.reconnectTimer = null;
     clearInterval(run.watchdog);
     clearTimeout(run.quickTimer);
-    run.version++;
     clearTimeout(run.timer);
     if (run.frame !== undefined) video.cancelVideoFrameCallback(run.frame);
+    run.locked = true;
+    run.version++;
     video.pause();
-    amount = price;
-    // Keep only the selected target on the exact image used for recognition.
     still.hidden = false;
+    retry.hidden = true;
+    wholeView.hidden = true;
+    nextTag.hidden = false;
+  }
+  function hold(run) {
+    if (session !== run || run.locked || !markers.childElementCount) return;
+    freeze(run);
+    run.held = true;
+    status.textContent = markers.childElementCount > 1 ? 'Tap a price to choose' : 'Tap the price to confirm';
+  }
+  function deferHold(run) {
+    clearTimeout(run.holdTimer);
+    run.holdTimer = setTimeout(() => hold(run), holdMs);
+  }
+  function lock(price) {
+    const run = session;
+    if (!run || (run.locked && !run.held)) return;
+    if (!run.held) freeze(run);
+    run.held = false;
+    amount = price;
     for (const button of markers.children) {
       button.hidden = Number(button.value) !== price;
       button.disabled = true;
@@ -72,8 +92,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       run.preferred = run.method;
       try { localStorage.setItem('pocket-reader-' + sourceCode(), String(run.method)); } catch {}
     }
-    wholeView.hidden = true;
-    nextTag.hidden = false;
     status.textContent = 'Locked · ' + sourceCode() + ' ' + price.toLocaleString('en-US');
     display();
   }
@@ -88,7 +106,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       restart();
       return;
     }
-    run.locked = false;
+    run.held = run.locked = false;
     watchCamera(run);
     run.version++;
     nextTag.hidden = still.hidden = true;
@@ -107,8 +125,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (!session?.stream || session.locked) return;
     session.history = [];
     session.preview = null;
-    session.multipleUntil = 0;
-    session.visibleUntil = 0;
+    session.multiple = false;
+    session.shelfResolution = null;
+    clearTimeout(session.holdTimer);
     session.replacement = null;
     session.card = null;
     session.lineTilt = null;
@@ -132,8 +151,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   // Both readers share the same visible result. A missed frame or one
   // conflicting guess must not erase it while confirmation is in progress.
   function acceptReading(run, value, mediaTime) {
-    const now = performance.now();
-    if (amount !== null && now < run.visibleUntil && value !== amount) {
+    if (amount !== null && value !== amount) {
       if (value === null) return false;
       if (run.replacement?.value !== value) {
         run.replacement = {value, mediaTime};
@@ -142,14 +160,21 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if (mediaTime <= run.replacement.mediaTime) return false;
     }
     run.replacement = null;
-    run.visibleUntil = value === null ? 0 : now + holdMs;
     return true;
   }
   function refreshMarker(button) {
     const conversion = conversions(Number(button.value))[0] || '';
     if (button.dataset.conversion !== conversion) button.dataset.conversion = conversion;
   }
+  function saveFrame(frame) {
+    if (still.width !== frame.width || still.height !== frame.height) {
+      still.width = frame.width;
+      still.height = frame.height;
+    }
+    still.getContext('2d').drawImage(frame, 0, 0);
+  }
   function markPrices(prices, canvas) {
+    if (prices.length) deferHold(session);
     const existing = new Map(Array.from(markers.children, b => [b.dataset.key, b]));
     prices.forEach((price, index) => {
       const key = price.amount + '/' + index;
@@ -178,6 +203,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   function stop() {
     if (!session) return;
     clearInterval(session.watchdog);
+    clearTimeout(session.holdTimer);
+    clearTimeout(session.reconnectTimer);
     clearTimeout(session.openTimeout);
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
     if (session.worker && !session.busy) {
@@ -209,24 +236,35 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   }
   function reconnect(run) {
     if (session !== run || run.locked || document.hidden) return;
-    const now = performance.now();
-    recoveryTimes = recoveryTimes.filter(time => now - time < 10000);
-    if (run.recovering || recoveryTimes.length >= 2) {
-      fail(run, 'Camera interrupted. Tap Retry camera to reconnect.');
-      return;
-    }
-    recoveryTimes.push(now);
-    restart(true);
+    if (markers.childElementCount) return hold(run);
+    if (run.reconnectTimer) return;
+    clearTimeout(run.openTimeout);
+    const delay = Math.min(300 * 2 ** retries, 4000);
+    retries++;
+    status.textContent = 'Reconnecting camera…';
+    retry.hidden = retries < 2;
+    run.reconnectTimer = setTimeout(() => {
+      if (session === run && !run.locked && !document.hidden) restart(true);
+    }, delay);
   }
   function watchCamera(run) {
     clearInterval(run.watchdog);
     const track = run.stream.getVideoTracks()[0];
     let lastTime = video.currentTime, lastFrame = performance.now();
+    const started = lastFrame;
     run.watchdog = setInterval(() => {
       if (session !== run || run.locked || document.hidden) return;
+      if (track.readyState === 'ended') return reconnect(run);
       if (!track.muted && video.currentTime !== lastTime && video.readyState >= 2) {
         lastFrame = performance.now();
         lastTime = video.currentTime;
+        if (lastFrame - started > 10000) retries = 0;
+        if (run.reconnectTimer) {
+          clearTimeout(run.reconnectTimer);
+          run.reconnectTimer = null;
+          retry.hidden = true;
+          status.textContent = 'Looking for ' + sourceCode() + ' prices…';
+        }
       } else if (performance.now() - lastFrame > 3500) {
         reconnect(run);
       } else if (video.paused) {
@@ -294,8 +332,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     }
     retry.hidden = true;
     resumeOnReturn = false;
-    if (!recovering) recoveryTimes = [];
-    const run = session = {version: 0, history: [], method: null, recovering};
+    if (!recovering) retries = 0;
+    const run = session = {version: 0, history: [], method: null};
     run.worker = readyWorker || createPreviewWorker();
     readyWorker = null;
     const code = sourceCode();
@@ -315,7 +353,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         mobileMisses = 0;
         run.timer = setTimeout(read, 300);
       } else if (!run.worker) {
-        fail(run, 'Price reader unavailable. Open the scanner online and try again.');
+        status.textContent = 'Price reader unavailable. Open the scanner online and try again.';
+        retry.hidden = false;
       }
     };
     let backup, warming = false;
@@ -352,7 +391,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       startMobileReader();
       await video.play();
       if (session !== run) return;
-      run.recovering = false;
       clearTimeout(run.openTimeout);
       retry.hidden = true;
       // Optional focus controls are absent on some mobile camera tracks.
@@ -365,6 +403,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if (session !== run) return;
       if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
         fail(run, 'Allow camera access in your browser settings and try again.');
+      } else if (error.name === 'NotFoundError') {
+        fail(run, 'No camera found. Connect a camera and try again.');
       } else if (document.hidden) {
         resumeOnReturn = true;
         stop();
@@ -406,7 +446,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if (focus) resolution = run.preview?.resolution === 960 ? 1280 : 960;
       // Keep the small raised digits readable on the confirmation frame.
       else if (run.preview?.raised) resolution = run.preview.resolution === 820 ? 960 : 820;
-      else if (run.multipleUntil && run.shelfResolution) resolution = run.shelfResolution;
+      else if (run.multiple && run.shelfResolution) resolution = run.shelfResolution;
       else if (run.preview?.resolution >= 1600 && !run.preview.isolated) resolution = 1920;
       else if (run.preview?.isolated && run.preview.resolution >= 1600) {
         resolution = run.preview.resolution === 1920 ? 1680 : 1920;
@@ -427,7 +467,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           if (small !== undefined) smallText = small;
           if (prices && !focus) {
             // Keep tap targets steady through small movements of the same labels.
-            const stable = run.multipleUntil && prices.length === markers.children.length &&
+            const stable = run.multiple && prices.length === markers.children.length &&
               prices.every((price, i) => {
                 const button = markers.children[i];
                 return Number(button.value) === price.amount &&
@@ -435,35 +475,27 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
                   Math.abs(parseFloat(button.style.top) / 100 - price.y / height) < .025;
               });
             run.shelfResolution = resolution;
-            run.multipleUntil = performance.now() + holdMs;
+            run.multiple = true;
             if (stable) {
+              deferHold(run);
               run.quickTimer = setTimeout(previewFrame, 75);
               return;
             }
-            run.visibleUntil = 0;
             run.replacement = null;
             run.preview = run.card = run.lineTilt = null;
             run.history = [];
             run.method = null;
             amount = null;
             display();
-            still.width = width;
-            still.height = height;
-            still.getContext('2d').drawImage(thumbnail, 0, 0);
+            saveFrame(thumbnail);
             markPrices(prices, thumbnail);
             status.textContent = 'Tap the price to lock';
             run.quickTimer = setTimeout(previewFrame, 75);
             return;
           }
-          if (run.multipleUntil) {
-            if (performance.now() < run.multipleUntil) {
-              run.quickTimer = setTimeout(previewFrame, 75);
-              return;
-            }
-            run.multipleUntil = 0;
-            run.shelfResolution = null;
-            markers.replaceChildren();
-            status.textContent = 'Looking for ' + code + ' prices…';
+          if (run.multiple) {
+            run.quickTimer = setTimeout(previewFrame, 75);
+            return;
           }
           if (redInk && run.preferred !== 2 && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
           if (resolution < 1600) {
@@ -497,32 +529,24 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             run.preview = {amount, x, y, resolution, raised: preview.raised, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
             const frame = focus ? focusedFrame : thumbnail;
-            still.width = frame.width;
-            still.height = frame.height;
-            still.getContext('2d').drawImage(frame, 0, 0);
+            saveFrame(frame);
             markPrices([{amount, x, y, right: x + run.preview.w, bottom: y + run.preview.h}],
               {width: 1, height: 1});
             run.method = null;
             // On reopen the camera may present the last tag for a few frames.
             // Show it immediately but allow the live stream to settle before freezing.
-            if (performance.now() - run.searchStarted >= 180 &&
-                preview.isolated && previous?.isolated && previous.amount === amount &&
-                previous.resolution !== resolution && mediaTime - previous.mediaTime >= .015 &&
-                performance.now() - previous.time < 450 &&
-                Math.hypot(previous.x - x, previous.y - y) < .045 && !run.verifyLarge) {
+            const agrees = previous?.amount === amount && mediaTime - previous.mediaTime >= .015 &&
+              performance.now() - previous.time < 600 && Math.hypot(previous.x - x, previous.y - y) < .045;
+            run.preview.matches = agrees ? previous.matches + 1 : 1;
+            const twoScales = agrees && preview.isolated && previous.isolated && previous.resolution !== resolution;
+            if (performance.now() - run.searchStarted >= 180 && !run.verifyLarge &&
+                (twoScales || run.preview.matches >= 3)) {
               lock(amount);
               return;
             }
             misses = 0;
           } else {
             misses++;
-            if (amount !== null && performance.now() >= run.visibleUntil) {
-              run.preview = null;
-              markers.replaceChildren();
-              amount = null;
-              display();
-              status.textContent = 'Looking for ' + code + ' prices…';
-            }
           }
         }
         run.quickTimer = setTimeout(previewFrame, 32);
@@ -554,7 +578,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const version = run.version;
       try {
         const focus = run.focus;
-        if (performance.now() < run.multipleUntil) {
+        if (run.multiple) {
           run.timer = setTimeout(read, 100);
           return;
         }
@@ -663,7 +687,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
         }
         if (session !== run || version !== run.version || run.locked) return;
-        if (focus !== run.focus || performance.now() < run.multipleUntil) { run.timer = setTimeout(read, 0); return; }
+        if (focus !== run.focus || run.multiple) { run.timer = setTimeout(read, 0); return; }
         if (focus) {
           const tx = focus.x * canvas.width, ty = focus.y * canvas.height;
           const margin = Math.min(canvas.width, canvas.height) * .06;
@@ -690,7 +714,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         const confident = choice && (focus || fullResult) && choice.confidence >= 80;
         const matching = choice && choice.amount === amount;
         const nextAmount = confident || matching ? choice.amount : null;
-        if (prices.length <= 1 && !acceptReading(run, nextAmount, mediaTime)) {
+        if ((!prices.length && markers.childElementCount) ||
+            (prices.length <= 1 && !acceptReading(run, nextAmount, mediaTime))) {
           if (choice && !matching) run.verifyLarge = true;
           run.timer = setTimeout(read, 60);
           return;
@@ -700,21 +725,14 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.preview = null;
         }
         if (prices.length > 1) {
-          run.multipleUntil = performance.now() + holdMs;
+          run.multiple = true;
           run.shelfResolution = null;
           run.history = [];
-          run.visibleUntil = 0;
           run.replacement = null;
           run.preview = null;
         }
         run.method = useNative || useMobile ? null : method;
-        if (prices.length) {
-          if (still.width !== snapshot.width || still.height !== snapshot.height) {
-            still.width = snapshot.width;
-            still.height = snapshot.height;
-          }
-          still.getContext('2d').drawImage(snapshot, 0, 0);
-        }
+        if (prices.length) saveFrame(snapshot);
         amount = nextAmount;
         markPrices(prices, canvas);
         display();
@@ -751,21 +769,26 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   document.getElementById('scan-close').addEventListener('click', close);
   dialog.addEventListener('cancel', stop);
   dialog.addEventListener('close', () => { if (!dialog.open) stop(); });
-  window.addEventListener('pagehide', close);
-  document.addEventListener('visibilitychange', () => {
-    if (!dialog.open) return;
-    if (document.hidden && session?.stream) {
+  function suspend() {
+    if (dialog.open && session) {
+      hold(session);
       if (session.locked) {
-        session.stream.getTracks().forEach(track => track.stop());
+        session.stream?.getTracks().forEach(track => track.stop());
         return;
       }
       resumeOnReturn = true;
       stop();
-    } else if (!document.hidden && resumeOnReturn) {
+    }
+  }
+  function resume() {
+    if (dialog.open && !document.hidden && resumeOnReturn) {
       resumeOnReturn = false;
       start();
     }
-  });
+  }
+  window.addEventListener('pagehide', suspend);
+  window.addEventListener('pageshow', resume);
+  document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
   return function refreshScan() {
     display();
     for (const button of markers.children) refreshMarker(button);

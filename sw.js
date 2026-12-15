@@ -1,4 +1,4 @@
-const VERSION='pocket-rates-v24';
+const VERSION='pocket-rates-v25';
 // Keep model weights across shell updates. Bump when vendor/mobile changes.
 const MOBILE_CACHE='pocket-rates-mobile-v1';
 const ASSETS=['./','./styles.css','./app.js','./amount.js','./rates.js','./prices.js','./scanner.js','./mobile-reader.js','./mobile-worker.js','./price-context.js','./price-weights.js','./price-tracking.js','./quick-price.js','./tilt.js','./preview-worker.js','./tag-region.js','./glyph-model.js','./price-simd.wasm','./shelf.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'];
