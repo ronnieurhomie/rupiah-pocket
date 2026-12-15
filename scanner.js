@@ -58,6 +58,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     for (const button of markers.children) {
       button.hidden = Number(button.value) !== price;
       button.disabled = true;
+      button.dataset.conversion = '';
       button.setAttribute('aria-pressed', String(!button.hidden));
     }
     if (run.method !== null) {
@@ -94,6 +95,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (!session || session.locked) return;
     session.history = [];
     session.preview = null;
+    session.multipleUntil = 0;
     session.card = null;
     session.lineTilt = null;
     session.fullUntil = 0;
@@ -123,6 +125,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       button.value = price.amount;
       button.setAttribute('aria-label', 'Convert ' + sourceCode() + ' ' + price.amount);
       button.className = 'price-marker';
+      button.dataset.conversion = prices.length > 1 ? conversions(price.amount)[0] || '' : '';
       button.style.left = (price.x / canvas.width * 100) + '%';
       button.style.top = (price.y / canvas.height * 100) + '%';
       button.style.width = ((price.right - price.x) / canvas.width * 100) + '%';
@@ -264,10 +267,34 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const {width, height} = image;
       const mediaTime = video.currentTime;
       pending = true;
-      run.worker.onmessage = ({data: {preview, card, angle, redInk, line}}) => {
+      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices}}) => {
         pending = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          if (prices) {
+            run.multipleUntil = performance.now() + 500;
+            run.preview = run.card = run.lineTilt = null;
+            run.history = [];
+            run.method = null;
+            amount = null;
+            display();
+            still.width = width;
+            still.height = height;
+            still.getContext('2d').drawImage(thumbnail, 0, 0);
+            markPrices(prices, thumbnail);
+            status.textContent = 'Tap the price to lock';
+            run.quickTimer = setTimeout(previewFrame, 75);
+            return;
+          }
+          if (run.multipleUntil) {
+            if (performance.now() < run.multipleUntil) {
+              run.quickTimer = setTimeout(previewFrame, 75);
+              return;
+            }
+            run.multipleUntil = 0;
+            markers.replaceChildren();
+            status.textContent = 'Looking for ' + code + ' prices…';
+          }
           if (redInk && run.preferred !== 2 && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
           run.lineTilt = angle ? {angle, redInk, line, time: performance.now()} : null;
           run.card = card && !focus ? {...card, time: performance.now()} : null;
@@ -299,7 +326,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         run.quickTimer = setTimeout(previewFrame, 75);
       };
-      run.worker.postMessage({image, code}, [image.data.buffer]);
+      run.worker.postMessage({image, code, focused: Boolean(focus), fine: misses % 3 === 1}, [image.data.buffer]);
     }
     if (run.worker) run.worker.onerror = () => { run.worker?.terminate(); run.worker = null; };
     run.kickPreview = previewFrame;
@@ -326,6 +353,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const version = run.version;
       try {
         const focus = run.focus;
+        if (performance.now() < run.multipleUntil) {
+          run.timer = setTimeout(read, 100);
+          return;
+        }
         if (focus !== lastFocus) {
           pass = 0;
           run.history = [];
@@ -411,7 +442,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           if (!prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022 || focus)) pass++;
         }
         if (session !== run || version !== run.version || run.locked) return;
-        if (focus !== run.focus) { run.timer = setTimeout(read, 0); return; }
+        if (focus !== run.focus || performance.now() < run.multipleUntil) { run.timer = setTimeout(read, 0); return; }
         if (verifyBox && (!prices.length || prices.some(p => p.amount !== hint.amount))) {
           run.verifyLarge = true;
           run.timer = setTimeout(read, 0);
