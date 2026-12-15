@@ -26,7 +26,7 @@ assert.deepEqual(restoreRates({...primary, fetchedAt: now}).values, primary.valu
 assert.deepEqual(selectedCurrencies(['EUR']), ['EUR']);
 assert.deepEqual(selectedCurrencies(['JPY', 'GBP']), ['JPY', 'GBP']);
 assert.deepEqual(selectedCurrencies(['EUR', 'USD', 'JPY', 'GBP']), ['EUR', 'USD', 'JPY']);
-assert.deepEqual(selectedCurrencies(['USD', 'USD', 'IDR', null, 'xyz', 'EUR']), ['USD', 'EUR']);
+assert.deepEqual(selectedCurrencies(['USD', 'USD', 'IDR', null, 'xyz', 'EUR']), ['USD', 'IDR', 'EUR']);
 assert.deepEqual(selectedCurrencies([]), ['USD', 'TWD', 'MYR']);
 assert(!needsRefresh({...primary, fetchedAt: now}, now + 1000));
 assert(needsRefresh({...primary, fetchedAt: now}, now + 86400000));

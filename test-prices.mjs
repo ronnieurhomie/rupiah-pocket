@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {parseSourceAmount, printedPrice, convertAmount} from './prices.js';
+for (const [price, code, value] of [
+  ['Rp 50.000','IDR',50000], ['50','IDR',50], ['$12.50','USD',12.5],
+  ['1.234,56 €','EUR',1234.56], ['EUR 1 234,56','EUR',1234.56],
+  ['1,234.56','USD',1234.56], ['1.250','KWD',1.25],
+  ['12.00 13.00','USD',null], ['12.3.4','USD',null], ['20%','EUR',null],
+  ['EUR 10','GBP',null], ['','JPY',null]
+]) assert.equal(printedPrice(price, code), value, price);
+assert.equal(parseSourceAmount('50', 'IDR'), 50000);
+assert.equal(parseSourceAmount('50', 'EUR'), 50);
+const rates = {USD: 1/16000, EUR: .9/16000};
+assert.equal(convertAmount(10, 'USD', 'IDR', rates), 160000);
+assert.equal(convertAmount(10, 'USD', 'EUR', rates), 9);
+assert.equal(convertAmount(10, 'JPY', 'EUR', rates), null);
+assert.equal(convertAmount(null, 'USD', 'USD', rates), null);
+console.log('Price scanning and cross-currency checks passed');

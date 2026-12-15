@@ -1,39 +1,21 @@
-# Rupiah Pocket
+# Pocket Rates
 
-A mobile-first currency calculator for travel in Indonesia. Enter a rupiah price, compare it in **1–3 currencies of your choice**, and keep calculating offline.
+Scan a printed price or enter an amount to compare it in up to three currencies. Pocket Rates is a mobile-first web app that also works from your Home Screen.
 
-**[Open Rupiah Pocket](https://rupiah-pocket.pages.dev/)**
-
-## Why
-
-Rupiah prices have a lot of zeros. This tool makes everyday prices easier to understand with fewer taps, a clear IDR input, and quick comparisons in your preferred currencies.
-
-## What it does
-
-- Search and choose up to three currencies; your preferences stay on the device.
-- Enter prices with the built-in keypad or optional phone keyboard.
-- Refresh daily reference rates online and save the last successful rates for offline use.
-- Show the rate date and offline or older-data status.
-- Run in a browser or from your phone’s Home Screen, without an account, ads, or tracking.
+[Open the web app](https://rupiah-pocket.pages.dev/)
 
 ## Use it
 
-1. Open the app and enter a price. Plain numbers mean **thousands of IDR**: `50` → Rp50,000; `175.5` → Rp175,500. Explicit units such as `150K` mean Rp150,000.
-2. Tap a currency code to choose your currencies, then tap **Done**.
-3. On iPhone, use Safari’s **Share → Add to Home Screen** to install it. Open it online once before relying on offline use.
+1. Choose the price currency beside the amount. Tap a result currency to choose your comparisons.
+2. Tap **Scan price**, allow camera access, and center one price inside the frame. Hold it steady until the converted amounts appear. For a bare number or a shared symbol such as $, the price currency you selected determines the conversion.
+3. For manual entry, use the keypad or phone keyboard. IDR keeps the thousands shortcut (`50` means Rp50,000). Other currencies use ordinary units. The scanner always reads the full printed price.
 
-Rates come from [ExchangeRate-API](https://www.exchangerate-api.com/), with [currency-api](https://github.com/fawazahmed0/exchange-api) as a fallback. They are daily reference rates and exclude bank/card fees and exchange spreads.
-
-<img src="docs/iphone-layout.jpg" width="260" alt="Rupiah Pocket mobile interface">
+The camera needs HTTPS or localhost. Recognition runs on your device. Open the scanner online the first time to load the price reader. The calculator saves daily rates for offline use. Reference rates exclude bank and card fees. [ExchangeRate-API](https://www.exchangerate-api.com/) · [Fallback provider](https://github.com/fawazahmed0/exchange-api)
 
 ## Development
 
-Plain HTML, CSS, and JavaScript. No dependencies, backend, or build step.
+Serve this directory with `python3 -m http.server 4173` and open http://localhost:4173/. Run `npm test` for amount parsing, rate handling, and scanned-price checks.
 
-```sh
-python3 -m http.server 4173
-```
+The static site has no build step. The scanner loads Tesseract.js 6.0.1, Tesseract.js Core 6.0.0 and the English fast integer model from @tesseract.js-data/eng 1.0.0 on demand. These Apache-2.0 components and bundled notices are in vendor/ocr.
 
-Open http://localhost:4173/. Run the included checks with `node test-amount.mjs` and `node test-rates.mjs`.
-
-Cloudflare Pages deploys pushes to `main` automatically, using build command `exit 0` and output directory `.`. When changing cached app assets, update `VERSION` in `sw.js` so installed copies receive the new shell.
+Cloudflare Pages deploys pushes to main with build command `exit 0` and output directory `.`. Bump the cache version in sw.js when updating app assets.
