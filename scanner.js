@@ -1,5 +1,7 @@
 import {printedPrice, pricesOnLine} from './prices.js';
 
+import {prepareShelf} from './shelf.js';
+
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
 function capture(video, canvas) {
@@ -43,6 +45,22 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     status.textContent = 'Read ' + sourceCode() + ' ' + amount.toLocaleString('en-US');
     display();
   });
+  const wholeView = document.getElementById('whole-view');
+  function focusAt(point) {
+    if (!session) return;
+    session.focus = point;
+    session.selected = null;
+    amount = null;
+    markers.replaceChildren();
+    wholeView.hidden = !point;
+    status.textContent = point ? 'Reading this label…' : 'Looking for prices…';
+    display();
+  }
+  video.addEventListener('click', event => {
+    const box = video.getBoundingClientRect();
+    focusAt({x: (event.clientX - box.left) / box.width, y: (event.clientY - box.top) / box.height});
+  });
+  wholeView.addEventListener('click', () => focusAt(null));
   function markPrices(prices, canvas) {
     const existing = new Map(Array.from(markers.children, b => [b.dataset.key, b]));
     prices.forEach((price, index) => {
@@ -76,6 +94,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
+    wholeView.hidden = true;
     markers.replaceChildren();
     amount = null;
     display();
@@ -162,15 +181,25 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (session !== run) return;
     status.textContent = detector ? 'Looking for ' + code + ' prices…' : 'Starting price reader…';
     const canvas = document.createElement('canvas');
+    const patch = document.createElement('canvas');
+    let pass = 0, lastFocus;
     let previous, lastSeen = 0, nativeMisses = 0, reduceColor = false;
     async function read() {
       if (session !== run) return;
       try {
-        const engine = detector ? null : await fallback();
-        if (session !== run || (!detector && !engine)) return;
+        const focus = run.focus;
+        if (focus !== lastFocus) {
+          pass = 0;
+          reduceColor = false;
+          previous = null;
+          lastFocus = focus;
+        }
+        const useNative = detector && !focus;
+        const engine = useNative ? null : await fallback();
+        if (session !== run || (!useNative && !engine)) return;
         capture(video, canvas);
         let prices = [];
-        if (detector) {
+        if (useNative) {
           try {
             const lines = await detector.detect(canvas);
             for (const line of lines) {
@@ -186,17 +215,27 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         } else {
-          if (reduceColor) reduceLabelColor(canvas);
-          const {data} = await engine(canvas);
+          const redInk = code === 'IDR' && pass % 3 === 2;
+          const restore = prepareShelf(canvas, patch, focus, redInk);
+          if (reduceColor && !redInk) reduceLabelColor(patch);
+          const {data} = await engine(patch);
           for (const block of data.blocks || []) {
             for (const paragraph of block.paragraphs) {
               for (const line of paragraph.lines) prices.push(...pricesOnLine(line.words, code));
             }
           }
-          prices = prices.filter(price => price.confidence >= 35);
-          if (!prices.length) reduceColor = !reduceColor;
+          prices = prices.filter(price => price.confidence >= 35).map(restore);
+          if (focus) {
+            // Ignore the old price above the tap, or a neighboring product number.
+            const tx = focus.x * canvas.width, ty = focus.y * canvas.height;
+            const margin = Math.min(canvas.width, canvas.height) * .06;
+            prices = prices.filter(p => tx >= p.x - margin && tx <= p.right + margin &&
+              ty >= p.y - margin && ty <= p.bottom + margin);
+          }
+          if (!prices.length) { reduceColor = !reduceColor; pass++; }
         }
         if (session !== run) return;
+        if (focus !== run.focus) { run.timer = setTimeout(read, 0); return; }
         if (!prices.some(p => p.amount === run.selected)) run.selected = null;
         const choice = prices.length === 1 ? prices[0] : prices.find(p => p.amount === run.selected);
         const found = choice?.amount ?? null;

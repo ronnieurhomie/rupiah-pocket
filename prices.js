@@ -20,6 +20,7 @@ export function convertAmount(amount, source, target, rates) {
 // thousands, except for currencies with three decimal places.
 export function printedPrice(raw, code) {
   let line = raw.trim();
+  if (code === 'IDR') line = line.replace(/^[“”‘’"'`]+\s*(?=\d{1,3}[.,]\s*\d{3}\b)/, '').replace(/(\d)\s*([.,])\s+(?=\d{3}(?:\D|$))/g, '$1$2');
   let multiplier = 1;
   if (code === 'IDR') {
     // Accept a menu label before an explicitly marked price, but never pick
