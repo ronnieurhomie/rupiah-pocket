@@ -93,7 +93,7 @@ let maskBuffer = new Uint8Array(0);
 let queue = new Int32Array(0);
 let sums = new Uint32Array(0);
 
-function components(image, red, local = false, fine = false, detail = false) {
+function components(image, red, local = false, fine = false, detail = false, tint = 0) {
   const {width, height, data} = image;
   const pixelCount = width * height;
   if (maskBuffer.length < pixelCount) {
@@ -130,7 +130,7 @@ function components(image, red, local = false, fine = false, detail = false) {
       mask[i] = Math.max(r, g, b) + contrast < total / ((h - t) * (w - l));
     } else {
       // Pink sale ink retains more blue than green, especially on blurred edges.
-      mask[i] = red ? r > 80 && g < r * .70 && b < r * .81 : Math.max(r, g, b) < 115;
+      mask[i] = red ? r > 80 && g < r * (.70 + tint) && b < r * (.81 + tint) : Math.max(r, g, b) < 115;
     }
   }
   const parts = [];
@@ -200,11 +200,19 @@ function raisedRupiah(parts) {
 function salePreview(image, parts, geometry) {
   if (parts.length < 5 || parts.length > 60) return;
   const flat = raisedRupiah(parts);
-  if (flat) return flat;
+  // A larger label can succeed at thumbnail size while its neighbor still
+  // needs more pixels. Group by position, never by the recognized amount.
+  const hits = flat ? [flat] : [];
+  // Prioritize filters that succeeded on user-selected small labels.
+  const tints = [0, .06, -.06, -.025];
+  if (geometry.tintScores) {
+    tints.sort((a, b) => (geometry.tintScores[b] || 0) - (geometry.tintScores[a] || 0));
+  }
+  let attempts = 0;
   const digits = parts.filter(b => b.h >= 9 && b.right - b.x < b.h * 1.3)
     .map(b => ({x: (b.x + b.right) / 2, y: (b.y + b.bottom) / 2, h: b.h}))
     .sort((a, b) => a.x - b.x);
-  for (const a of digits) {
+  candidates: for (const a of digits) {
     const width = Math.ceil(13 * a.h), height = Math.ceil(7 * a.h);
     if (width * height > image.width * image.height * 1.5) continue;
     if (!digits.some(b => b.h > a.h * 1.35 && b.h < a.h * 3 && b.x < a.x &&
@@ -214,19 +222,37 @@ function salePreview(image, parts, geometry) {
       const dx = c.x - a.x, dy = c.y - a.y;
       if (dx < a.h * .7 || Math.hypot(dx, dy) > a.h * 2.6 ||
           !peers.some(b => Math.hypot(b.x - a.x - dx/2, b.y - a.y - dy/2) < a.h * .23)) continue;
-      const angle = Math.atan2(dy, dx);
+      if (hits.some(p => a.x >= p.x && a.x <= p.right && a.y >= p.y && a.y <= p.bottom)) continue candidates;
+      if (++attempts > 5) break candidates;
+      const baseline = Math.atan2(dy, dx);
       geometry.sale = true;
       // Rotate only the price strip, centered just left of the raised digits.
-      const rotated = straighten(image, angle, {
-        x: a.x - a.h * Math.cos(angle), y: a.y - a.h * Math.sin(angle),
-        width, height
-      });
-      const ink = components(rotated.image, true);
-      const hit = ink && raisedRupiah(ink);
-      if (!hit || hit.x <= 1 || hit.right >= rotated.image.width - 1) return;
-      return rotated.restore(hit);
+      for (const angle of a.h < 20 ? [baseline, baseline - .045, baseline + .045] : [baseline]) {
+        const rotated = straighten(image, angle, {
+          x: a.x - a.h * Math.cos(angle), y: a.y - a.h * Math.sin(angle),
+          width, height
+        });
+        let hit;
+        // Small type loses strokes along blurred pink edges. Retry the strip
+        // at different ink thresholds without lowering digit confidence.
+        for (const tint of a.h < 25 ? tints : [0]) {
+          const ink = components(rotated.image, true, false, false, false, tint);
+          hit = ink && raisedRupiah(ink);
+          if (hit) {
+            if (a.h < 25) hit.tint = tint;
+            break;
+          }
+        }
+        if (!hit || hit.x <= 1 || hit.right >= rotated.image.width - 1) continue;
+        const result = rotated.restore(hit);
+        if (a.x < result.x || a.x > result.right || a.y < result.y || a.y > result.bottom) continue;
+        hits.push(result);
+        continue candidates;
+      }
     }
   }
+  if (hits.length > 1) geometry.prices = hits.sort((a, b) => a.x - b.x);
+  else return hits[0];
 }
 
 function priceRows(parts, code, shelf = false) {
@@ -271,6 +297,7 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
   if (geometry?.wholeView && code === 'IDR' && !geometry.detail) {
     redParts = components(image, true);
     const hit = redParts && salePreview(image, redParts, geometry);
+    if (geometry.prices) return null;
     if (hit) return hit;
     // Fetch sharper pixels for the small suffix before doing a full-frame
     // contrast pass and a second rotation at thumbnail resolution.

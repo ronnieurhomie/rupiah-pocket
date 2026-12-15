@@ -3,10 +3,10 @@ import {inkOnCard} from './tag-region.js';
 
 accelerate().catch(() => {}); // Scalar inference on browsers without WASM SIMD.
 
-self.onmessage = ({data: {image, code, fine, detail}}) => {
-  const geometry = {wholeView: true, fine, detail};
+self.onmessage = ({data: {image, code, fine, detail, tintScores}}) => {
+  const geometry = {wholeView: true, fine, detail, tintScores};
   let preview = readPixels(image, code, true, geometry);
-  if (preview?.raised || (geometry.sale && !preview && Math.max(image.width, image.height) <= 600)) {
+  if (preview?.raised || (!geometry.prices && geometry.sale && !preview && Math.max(image.width, image.height) <= 600)) {
     self.postMessage({preview, sale: geometry.sale});
     return;
   }
