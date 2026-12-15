@@ -35,8 +35,13 @@ with sync_playwright() as pw:
         page.click('#scan')
         page.wait_for_function("a=>document.querySelector('#scan-status').textContent==='Locked · IDR '+a",
                                arg=amount,timeout=18000)
-        marker = page.locator('.price-marker:visible').first.bounding_box()
+        # Once pinned, the button moves to the top. Check the original
+        # normalized detection coordinates against the rendered camera crop.
+        box = page.locator('#price-markers.pinned .price-marker:visible').first.evaluate(
+            'b=>[b.style.left,b.style.top,b.style.width,b.style.height].map(s=>parseFloat(s)/100)')
         v = page.locator('#preview').bounding_box()
+        marker = dict(x=v['x'] + box[0]*v['width'], y=v['y'] + box[1]*v['height'],
+                      width=box[2]*v['width'], height=box[3]*v['height'])
         scale = max(v['width']/540, v['height']/960)
         x = v['x'] + v['width']/2 + (206-270)*scale
         y = v['y'] + v['height']/2 + (350-480)*scale

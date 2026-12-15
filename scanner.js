@@ -45,32 +45,30 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   const status = document.getElementById('scan-status'), results = document.getElementById('scan-results');
   const markers = document.getElementById('price-markers');
   let session, idleTimer, amount = null;
-  const still = document.getElementById('locked-frame');
   const retry = document.getElementById('retry-camera');
   let resumeOnReturn = false;
   let retries = 0;
   const nextTag = document.getElementById('next-tag');
-  // Keep the exact frame behind the markers if live confirmation is interrupted.
-  function freeze(run) {
+  const help = document.getElementById('scan-help');
+  const scanHelp = help.textContent;
+  // Pin the result independently of the moving camera. Only recognition stops.
+  function pinPrices(run) {
     clearTimeout(run.holdTimer);
-    clearTimeout(run.reconnectTimer);
-    run.reconnectTimer = null;
-    clearInterval(run.watchdog);
     clearTimeout(run.quickTimer);
     clearTimeout(run.timer);
     if (run.frame !== undefined) video.cancelVideoFrameCallback(run.frame);
     run.locked = true;
     run.version++;
-    video.pause();
-    still.hidden = false;
+    markers.classList.add('pinned');
     retry.hidden = true;
     wholeView.hidden = true;
     nextTag.hidden = false;
   }
   function hold(run) {
     if (session !== run || run.locked || !markers.childElementCount) return;
-    freeze(run);
+    pinPrices(run);
     run.held = true;
+    help.textContent = 'Choose a saved price or tap Scan next tag.';
     status.textContent = markers.childElementCount > 1 ? 'Tap a price to choose' : 'Tap the price to confirm';
   }
   function deferHold(run) {
@@ -80,7 +78,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   function lock(price) {
     const run = session;
     if (!run || (run.locked && !run.held)) return;
-    if (!run.held) freeze(run);
+    if (!run.held) pinPrices(run);
     run.held = false;
     amount = price;
     for (const button of markers.children) {
@@ -92,6 +90,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       run.preferred = run.method;
       try { localStorage.setItem('pocket-reader-' + sourceCode(), String(run.method)); } catch {}
     }
+    help.textContent = 'Price locked. Tap Scan next tag to read another.';
     status.textContent = 'Locked · ' + sourceCode() + ' ' + price.toLocaleString('en-US');
     display();
   }
@@ -109,15 +108,25 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     run.held = run.locked = false;
     watchCamera(run);
     run.version++;
-    nextTag.hidden = still.hidden = true;
+    nextTag.hidden = true;
+    markers.classList.remove('pinned');
+    help.textContent = scanHelp;
+    // The live preview may still contain the previous price at tap time.
+    run.waitingForFrame = true;
     focusAt(null);
     try {
-      // play() can resolve while the frozen tag is still the last painted frame.
-      // Wait for the camera to present a new frame before restarting either reader.
-      const resume = () => { if (session === run && !run.locked) run.read(); };
+      if (video.paused) await video.play();
+      if (session !== run || run.locked) return;
+      const resume = () => {
+        if (session !== run || !run.waitingForFrame || run.locked) return;
+        run.waitingForFrame = false;
+        clearTimeout(run.timer);
+        if (run.frame !== undefined) video.cancelVideoFrameCallback(run.frame);
+        run.kickPreview();
+        run.read();
+      };
       if (video.requestVideoFrameCallback) run.frame = video.requestVideoFrameCallback(resume);
-      await video.play();
-      if (!video.requestVideoFrameCallback && session === run) run.timer = setTimeout(resume, 80);
+      run.timer = setTimeout(resume, video.requestVideoFrameCallback ? 250 : 80);
     } catch { reconnect(run); }
   });
   const wholeView = document.getElementById('whole-view');
@@ -166,13 +175,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const conversion = conversions(Number(button.value))[0] || '';
     if (button.dataset.conversion !== conversion) button.dataset.conversion = conversion;
   }
-  function saveFrame(frame) {
-    if (still.width !== frame.width || still.height !== frame.height) {
-      still.width = frame.width;
-      still.height = frame.height;
-    }
-    still.getContext('2d').drawImage(frame, 0, 0);
-  }
   function markPrices(prices, canvas) {
     if (prices.length) deferHold(session);
     const existing = new Map(Array.from(markers.children, b => [b.dataset.key, b]));
@@ -182,6 +184,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       existing.delete(key);
       button.dataset.key = key;
       button.value = price.amount;
+      button.dataset.price = sourceCode() + ' ' + price.amount.toLocaleString('en-US');
       button.setAttribute('aria-label', 'Convert ' + sourceCode() + ' ' + price.amount);
       button.className = 'price-marker';
       refreshMarker(button);
@@ -206,11 +209,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     clearTimeout(session.holdTimer);
     clearTimeout(session.reconnectTimer);
     clearTimeout(session.openTimeout);
+    clearTimeout(session.workerTimeout);
     // Safari may defer reclaiming canvas backing stores across camera opens.
     for (const canvas of session.buffers || []) canvas.width = canvas.height = 1;
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
     if (session.worker && !session.busy) {
-      session.worker.onmessage = null;
+      session.worker.onmessage = session.worker.onmessageerror = null;
       readyWorker = session.worker;
       readyWorker.onerror = clearReadyWorker;
     } else session.worker?.terminate();
@@ -227,8 +231,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
-    wholeView.hidden = nextTag.hidden = still.hidden = true;
-    still.width = still.height = 1;
+    wholeView.hidden = nextTag.hidden = true;
+    markers.classList.remove('pinned');
+    help.textContent = scanHelp;
     markers.replaceChildren();
     amount = null;
     display();
@@ -243,17 +248,75 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     stop();
     if (dialog.open && !document.hidden) start(recovering);
   }
+  async function openCamera(run, recovering) {
+    run.openTimeout = setTimeout(() => {
+      if (session === run) retry.hidden = false;
+    }, 6000);
+    const request = navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {facingMode: {ideal: 'environment'}, width: {ideal: recovering ? 1280 : 1920},
+        height: {ideal: recovering ? 720 : 1080}}
+    });
+    const stream = await request;
+    if (session !== run || document.hidden) {
+      stream.getTracks().forEach(track => track.stop());
+      if (session === run) suspend();
+      return false;
+    }
+    run.stream = stream;
+    const track = stream.getVideoTracks()[0];
+    track.addEventListener('ended', () => {
+      if (run.stream === stream) reconnect(run);
+    });
+    video.muted = true;
+    video.srcObject = stream;
+    watchCamera(run);
+    await video.play();
+    if (session !== run || run.stream !== stream) return false;
+    clearTimeout(run.openTimeout);
+    retry.hidden = true;
+    // Optional focus controls are absent on some mobile camera tracks.
+    try {
+      if (track.getCapabilities?.().focusMode?.includes('continuous')) {
+        track.applyConstraints({advanced: [{focusMode: 'continuous'}]}).catch(() => {});
+      }
+    } catch { /* Keep the camera's default autofocus. */ }
+    return true;
+  }
+  // Replacing a stopped stream must not reset the selected price.
+  async function restorePreview(run) {
+    if (session !== run || run.restoring || document.hidden) return;
+    run.restoring = true;
+    clearInterval(run.watchdog);
+    clearTimeout(run.reconnectTimer);
+    run.reconnectTimer = null;
+    run.stream?.getTracks().forEach(track => track.stop());
+    try {
+      await openCamera(run, true);
+    } catch (error) {
+      if (session !== run || document.hidden) return;
+      if (['NotAllowedError', 'SecurityError', 'NotFoundError'].includes(error.name)) {
+        clearInterval(run.watchdog);
+        retry.hidden = false;
+      } else reconnect(run);
+    } finally {
+      run.restoring = false;
+    }
+  }
   function reconnect(run) {
-    if (session !== run || run.locked || document.hidden) return;
-    if (markers.childElementCount) return hold(run);
+    if (session !== run || document.hidden) return;
+    if (markers.childElementCount) hold(run);
     if (run.reconnectTimer) return;
     clearTimeout(run.openTimeout);
     const delay = Math.min(300 * 2 ** retries, 4000);
     retries++;
-    status.textContent = 'Reconnecting camera…';
+    if (!run.locked) status.textContent = 'Reconnecting camera…';
     retry.hidden = retries < 2;
     run.reconnectTimer = setTimeout(() => {
-      if (session === run && !run.locked && !document.hidden) restart(true);
+      run.reconnectTimer = null;
+      if (session !== run || document.hidden) return;
+      if (run.locked) restorePreview(run);
+      else restart(true);
     }, delay);
   }
   function watchCamera(run) {
@@ -262,7 +325,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     let lastTime = video.currentTime, lastFrame = performance.now();
     const started = lastFrame;
     run.watchdog = setInterval(() => {
-      if (session !== run || run.locked || document.hidden) return;
+      if (session !== run || document.hidden) return;
       if (track.readyState === 'ended') return reconnect(run);
       if (!track.muted && video.currentTime !== lastTime && video.readyState >= 2) {
         lastFrame = performance.now();
@@ -272,7 +335,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           clearTimeout(run.reconnectTimer);
           run.reconnectTimer = null;
           retry.hidden = true;
-          status.textContent = 'Looking for ' + sourceCode() + ' prices…';
+          if (!run.locked) status.textContent = 'Looking for ' + sourceCode() + ' prices…';
         }
       } else if (performance.now() - lastFrame > 3500) {
         reconnect(run);
@@ -377,37 +440,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     }
 
     try {
-      run.openTimeout = setTimeout(() => {
-        if (session === run) retry.hidden = false;
-      }, 6000);
-      const request = navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {facingMode: {ideal: 'environment'}, width: {ideal: recovering ? 1280 : 1920},
-          height: {ideal: recovering ? 720 : 1080}}
-      });
-      const stream = await request;
-      if (session !== run) { stream.getTracks().forEach(track => track.stop()); return; }
-      run.stream = stream;
-      if (document.hidden) {
-        resumeOnReturn = true;
-        stop();
-        return;
-      }
-      const track = stream.getVideoTracks()[0];
-      track.addEventListener('ended', () => reconnect(run));
-      video.muted = true;
-      video.srcObject = stream;
-      watchCamera(run);
-      await video.play();
-      if (session !== run) return;
-      clearTimeout(run.openTimeout);
-      retry.hidden = true;
-      // Optional focus controls are absent on some mobile camera tracks.
-      try {
-        if (track.getCapabilities?.().focusMode?.includes('continuous')) {
-          track.applyConstraints({advanced: [{focusMode: 'continuous'}]}).catch(() => {});
-        }
-      } catch { /* Keep the camera's default autofocus. */ }
+      if (!await openCamera(run, recovering)) return;
     } catch (error) {
       if (session !== run) return;
       if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
@@ -433,15 +466,26 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       if ([0, 1, 2].includes(saved)) run.preferred = saved;
     } catch {}
     let pass = 0, lastFocus;
-    const focusedFrame = document.createElement('canvas');
     const thumbnail = document.createElement('canvas');
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
 
     let misses = 0, smallText = false, sale = false;
+    let readerRestarts = 0;
+    function resetPreview(worker) {
+      if (session !== run || run.worker !== worker) return;
+      clearTimeout(run.workerTimeout);
+      worker.terminate();
+      run.busy = false;
+      run.worker = null;
+      if (++readerRestarts <= 2) {
+        run.worker = createPreviewWorker();
+        if (!run.locked) run.quickTimer = setTimeout(previewFrame, 100);
+      }
+    }
     function previewFrame() {
       clearTimeout(run.quickTimer);
-      if (!run.worker || run.busy || session !== run || run.locked) return;
+      if (!run.worker || run.busy || session !== run || run.locked || run.waitingForFrame) return;
       if (performance.now() < run.fullUntil || video.paused || video.readyState < 2) {
         run.quickTimer = setTimeout(previewFrame, 85);
         return;
@@ -464,13 +508,25 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         resolution = 1920;
       }
       const crop = focus && {...focus, w: [.68, .38, .9][misses % 3]};
-      if (focus) capture(video, focusedFrame, 1280);
-      const region = capture(video, thumbnail, resolution, crop);
-      const image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
+      let region, image;
+      try {
+        region = capture(video, thumbnail, resolution, crop);
+        image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
+      } catch {
+        // A camera switch can invalidate a frame between readyState and drawImage.
+        run.quickTimer = setTimeout(previewFrame, 120);
+        return;
+      }
       const {width, height} = image;
       const mediaTime = video.currentTime;
       run.busy = true;
-      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices, small, sale: saleHint}}) => {
+      const worker = run.worker;
+      worker.onerror = worker.onmessageerror = () => resetPreview(worker);
+      run.workerTimeout = setTimeout(() => resetPreview(worker), 3000);
+      worker.onmessage = ({data: {preview, card, angle, redInk, line, prices, small, sale: saleHint}}) => {
+        if (worker !== run.worker || session !== run) return;
+        clearTimeout(run.workerTimeout);
+        readerRestarts = 0;
         run.busy = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
@@ -498,7 +554,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             run.method = null;
             amount = null;
             display();
-            saveFrame(thumbnail);
             markPrices(prices, thumbnail);
             status.textContent = 'Tap the price to lock';
             run.quickTimer = setTimeout(previewFrame, 75);
@@ -539,8 +594,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             }
             run.preview = {amount, x, y, resolution, raised: preview.raised, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
-            const frame = focus ? focusedFrame : thumbnail;
-            saveFrame(frame);
             markPrices([{amount, x, y, right: x + run.preview.w, bottom: y + run.preview.h}],
               {width: 1, height: 1});
             run.method = null;
@@ -562,13 +615,14 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         run.quickTimer = setTimeout(previewFrame, 32);
       };
-      run.worker.postMessage({image, code, detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
+      try {
+        worker.postMessage({image, code, detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
+      } catch { resetPreview(worker); }
     }
-    if (run.worker) run.worker.onerror = () => { run.worker?.terminate(); run.worker = null; };
     run.kickPreview = previewFrame;
     previewFrame();
     const sample = document.createElement('canvas');
-    run.buffers = [canvas, patch, snapshot, focusedFrame, thumbnail, sample];
+    run.buffers = [canvas, patch, snapshot, thumbnail, sample];
     sample.width = 48;
     sample.height = 64;
     const sampleContext = sample.getContext('2d', {willReadFrequently: true});
@@ -642,11 +696,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         const mediaTime = video.currentTime;
         const size = pass % 3 === 2 || focus || inkBox || run.verifyLarge ? 1280 : 860;
         capture(video, canvas, size);
-        if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
-          snapshot.width = canvas.width;
-          snapshot.height = canvas.height;
-        }
-        snapshot.getContext('2d').drawImage(canvas, 0, 0);
         const method = inkBox ? 2 : verifyBox ? run.preferred : (run.preferred + pass) % 3;
         let prices = [];
         if (useMobile) {
@@ -745,7 +794,6 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.preview = null;
         }
         run.method = useNative || useMobile ? null : method;
-        if (prices.length) saveFrame(snapshot);
         amount = nextAmount;
         markPrices(prices, canvas);
         display();
@@ -777,7 +825,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     await read();
   }
   document.getElementById('scan').addEventListener('click', () => start());
-  retry.addEventListener('click', () => restart());
+  retry.addEventListener('click', () => session?.locked ? restorePreview(session) : restart());
   function close() { resumeOnReturn = false; stop(); if (dialog.open) dialog.close(); }
   document.getElementById('scan-close').addEventListener('click', close);
   dialog.addEventListener('cancel', stop);
@@ -786,6 +834,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (dialog.open && session) {
       hold(session);
       if (session.locked) {
+        clearInterval(session.watchdog);
+        clearTimeout(session.reconnectTimer);
+        session.reconnectTimer = null;
         session.stream?.getTracks().forEach(track => track.stop());
         return;
       }
@@ -794,7 +845,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     }
   }
   function resume() {
-    if (dialog.open && !document.hidden && resumeOnReturn) {
+    if (dialog.open && !document.hidden && session?.locked &&
+        session.stream?.getVideoTracks()[0]?.readyState === 'ended') {
+      restorePreview(session);
+    } else if (dialog.open && !document.hidden && resumeOnReturn) {
       resumeOnReturn = false;
       start();
     }

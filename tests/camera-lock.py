@@ -50,9 +50,13 @@ with sync_playwright() as p:
  assert previews and all(read['text']==original for read in previews), previews
  print('Tap to first correct conversion / lock (ms)', previews[0]['ms'],
        page.evaluate('Math.round(performance.now()-window.scanStart)'),flush=True)
- assert original and page.locator('#preview').evaluate('v=>v.paused')
+ video = page.locator('#preview')
+ assert original and video.evaluate('v=>!v.paused')
+ before = video.evaluate('v=>v.currentTime')
  show([])
  page.wait_for_timeout(650)
+ assert video.evaluate('v=>v.currentTime') > before
+ assert page.locator('#price-markers.pinned .price-marker:visible').count() == 1
  locked('4,480')
  show([['Rp 15.000',250,389,45,'Arial',0,False]])
  page.wait_for_timeout(1300)

@@ -258,13 +258,19 @@ document.addEventListener('visibilitychange', () => {
 buildResults(); render(); refresh();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   let reload = false, controlled = !!navigator.serviceWorker.controller;
+  function applyUpdate() {
+    if ($('scanner').open) {
+      $('scanner').addEventListener('close', applyUpdate, {once: true});
+      return;
+    }
+    try { sessionStorage.setItem('idr-update-amount', input.value); } catch {}
+    location.reload();
+  }
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!controlled) { controlled = true; return; }
-    if (!reload) {
-      reload = true;
-      try { sessionStorage.setItem('idr-update-amount', input.value); } catch {}
-      location.reload();
-    }
+    if (reload) return;
+    reload = true;
+    applyUpdate();
   });
   navigator.serviceWorker.register('./sw.js', {updateViaCache: 'none'}).then(worker => {
     registration = worker; worker.update().catch(() => {});
