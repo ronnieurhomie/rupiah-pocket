@@ -149,5 +149,8 @@ dialog button { min-height: 44px; padding: 0; border-radius: 8px; color: var(--a
 #scanner p { color: var(--secondary); font-size: 14px; }
 .viewfinder { position: relative; overflow: hidden; border-radius: 12px; background: #17231d; }
 .viewfinder video { display: block; width: 100%; position: absolute; inset: 0; height: 100%; object-fit: cover; }
-.scan-frame { position: absolute; left: 4%; right: 4%; top: 50%; transform: translateY(-50%); height: clamp(60px, 18%, 120px); border: 2px solid white; border-radius: 6px; box-shadow: 0 0 0 100vmax #0005; }
+#price-markers { position: absolute; inset: 0; pointer-events: none; }
+#scanner .price-marker { position: absolute; pointer-events: auto; min-height: 0; min-width: 0; padding: 0; border: 2px solid white; border-radius: 4px; background: transparent; box-shadow: 0 0 0 2px #16382c; }
+#scanner .price-marker[aria-pressed="true"] { border-color: #a2ffbb; }
+#scanner .price-marker::before { content: ''; position: absolute; inset: -5px; }
 #scan-results { font-size: 20px; line-height: 1.5; font-variant-numeric: tabular-nums; }

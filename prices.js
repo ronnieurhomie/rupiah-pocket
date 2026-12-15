@@ -47,3 +47,29 @@ export function printedPrice(raw, code) {
   const amount = Number(whole.replace(/[.,]/g, '') + (decimal ? '.' + fraction : '')) * multiplier;
   return amount <= 1e15 ? amount : null;
 }
+
+export function pricesOnLine(words, code) {
+  if (!words.length) return [];
+  const text = words.map(word => word.text).join(' ');
+  const value = printedPrice(text, code);
+  function candidate(amount, first, last) {
+    return {amount, x: first.bbox.x0, y: Math.min(first.bbox.y0, last.bbox.y0),
+      right: last.bbox.x1, bottom: Math.max(first.bbox.y1, last.bbox.y1),
+      confidence: Math.min(first.confidence, last.confidence)};
+  }
+  if (value !== null) return [candidate(value, words[0], words.at(-1))];
+  // In mixed text accept marked prices. Bare numbers can be quantities or item codes.
+  const prices = [];
+  for (let i = 0; i < words.length; i++) {
+    for (let end = Math.min(words.length, i + 3); end > i; end--) {
+      const token = words.slice(i, end).map(w => w.text).join(' ');
+      if (!/[\p{L}\p{Sc}]/u.test(token)) continue;
+      const amount = printedPrice(token, code);
+      if (amount === null) continue;
+      prices.push(candidate(amount, words[i], words[end - 1]));
+      i = end - 1;
+      break;
+    }
+  }
+  return prices;
+}

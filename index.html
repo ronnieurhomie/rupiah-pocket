@@ -58,8 +58,8 @@
   </dialog>
   <dialog id="scanner" aria-labelledby="scan-title">
     <header><h2 id="scan-title">Scan price</h2><button id="scan-close" autofocus>Close</button></header>
-    <p>Center one printed price inside the frame.</p>
-    <div class="viewfinder"><video id="preview" autoplay playsinline muted></video><div class="scan-frame"></div></div>
+    <p>Point at a price. If several are highlighted, tap one.</p>
+    <div class="viewfinder"><video id="preview" autoplay playsinline muted></video><div id="price-markers"></div></div>
     <p id="scan-status" role="status"></p>
     <div id="scan-results" aria-live="polite"></div>
   </dialog>

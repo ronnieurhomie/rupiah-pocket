@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {parseSourceAmount, printedPrice, convertAmount} from './prices.js';
+import {parseSourceAmount, printedPrice, pricesOnLine, convertAmount} from './prices.js';
 for (const [price, code, value] of [
   ['Kopi Rp25.000','IDR',25000], ['25.000,-','IDR',25000], ['25K','IDR',25000],
   ['Rp 12,5 rb','IDR',12500], ['2 kopi Rp25.000','IDR',null], ['20K 25K','IDR',null],
@@ -16,4 +16,11 @@ assert.equal(convertAmount(10, 'USD', 'IDR', rates), 160000);
 assert.equal(convertAmount(10, 'USD', 'EUR', rates), 9);
 assert.equal(convertAmount(10, 'JPY', 'EUR', rates), null);
 assert.equal(convertAmount(null, 'USD', 'USD', rates), null);
+function words(text) {
+  return text.split(' ').map((text, i) => ({text, confidence: 90,
+    bbox: {x0: i * 40, x1: (i + 1) * 40, y0: 0, y1: 25}}));
+}
+assert.deepEqual(pricesOnLine(words('2 cups Rp15.000 Rp32.000'), 'IDR').map(p => p.amount), [15000, 32000]);
+assert.deepEqual(pricesOnLine(words('Item 42'), 'IDR'), []);
+assert.equal(pricesOnLine(words('Coffee $ 12.50'), 'USD')[0].x, 40);
 console.log('Price scanning and cross-currency checks passed');
