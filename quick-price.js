@@ -115,7 +115,10 @@ function components(image, red, local = false, fine = false, detail = false) {
       const h = Math.min(height, y + radius + 1), w = Math.min(width, x + radius + 1);
       const total = sums[h * stride + w] - sums[h * stride + l] - sums[t * stride + w] + sums[t * stride + l];
       mask[i] = Math.max(r, g, b) + contrast < total / ((h - t) * (w - l));
-    } else mask[i] = red ? r > 80 && Math.max(g, b) < r * .58 : Math.max(r, g, b) < 115;
+    } else {
+      // Pink sale ink retains more blue than green, especially on blurred edges.
+      mask[i] = red ? r > 80 && g < r * .70 && b < r * .81 : Math.max(r, g, b) < 115;
+    }
   }
   const parts = [];
   for (let i = 0; i < mask.length; i++) {
@@ -143,6 +146,40 @@ function components(image, red, local = false, fine = false, detail = false) {
     parts.push(box);
   }
   return parts;
+}
+
+// Sale tags often put the last three digits at the top of the large
+// number. Read across the separator after deskewing, excluding the old
+// price and strike above the line.
+function raisedRupiah(parts) {
+  const ordered = [...parts].sort((a, b) => a.x - b.x);
+  const hits = [];
+  for (const last of ordered) {
+    const h = last.h;
+    if (h < 18 || !/\d/.test(last.char)) continue;
+    const row = ordered.filter(b => b.bottom > last.y + h * .1 && b.y < last.bottom &&
+      b.x >= last.x - 3 * h && b.x < last.right + 2.4 * h);
+    const index = row.indexOf(last);
+    const dot = row[index + 1];
+    if (!dot || dot.h > h * .32 || dot.right - dot.x > h * .32 ||
+        Math.abs(dot.bottom - last.bottom) > h * .2 || dot.x - last.right > h * .35) continue;
+    const suffix = row.slice(index + 2, index + 5);
+    if (suffix.length !== 3 || suffix.some((b, i) =>
+      !/\d/.test(b.char) || b.h < h * .34 || b.h > h * .78 ||
+      Math.abs(b.y - last.y) > h * .3 || Math.abs(b.bottom - suffix[0].bottom) > h * .2 ||
+      b.x - (i ? suffix[i - 1] : dot).right > h * .42)) continue;
+    const next = row[index + 5];
+    if (next && next.x - suffix[2].right < h * .3 && next.h > h * .3) continue;
+    let start = index;
+    while (start && row[start - 1].h >= h * .72 &&
+           row[start].x - row[start - 1].right < h * .4) start--;
+    const prefix = row.slice(start, index + 1).map(b => b.char).join('');
+    if (!/^[1-9]\d{0,2}$/.test(prefix)) continue;
+    const amount = cameraPrice(prefix + '.' + suffix.map(b => b.char).join(''), 'IDR');
+    if (amount) hits.push({amount, red: true, x: row[start].x, right: suffix[2].right,
+      y: Math.min(row[start].y, last.y, ...suffix.map(b => b.y)), bottom: last.bottom});
+  }
+  if (hits.length === 1) return {...hits[0], isolated: true, raised: true};
 }
 
 function priceRows(parts, code, shelf = false) {
@@ -250,6 +287,10 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
       const hit = readPixels(rotated.image, code, false);
       if (hit) return rotated.restore(hit);
     }
+  }
+  if (code === 'IDR' && redParts) {
+    const sale = raisedRupiah(redParts);
+    if (sale) return sale;
   }
   if (!redParts || !darkParts) return null;
   const red = priceRows(redParts, code);
