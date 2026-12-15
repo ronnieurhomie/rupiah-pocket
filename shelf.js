@@ -52,7 +52,7 @@ function labelTilt({width, height, data}, fallback) {
   return best;
 }
 
-export function prepareShelf(frame, patch, focus, redInk) {
+export function prepareShelf(frame, patch, focus, redInk, retryTilt, lineTilt) {
   const cx = (focus?.x ?? .5) * frame.width, cy = (focus?.y ?? .5) * frame.height;
   const width = focus?.w ? frame.width * focus.w : focus ? Math.min(frame.width * .72, frame.height * .85) : frame.width;
   const height = focus?.h ? frame.height * focus.h : focus ? Math.min(frame.height, width * .54) : frame.height;
@@ -71,7 +71,8 @@ export function prepareShelf(frame, patch, focus, redInk) {
       pixels[i] = pixels[i + 1] = pixels[i + 2] = value;
     }
   }
-  if (focus) angle = labelTilt(image, angle);
+  if (focus?.angle || lineTilt) angle = focus?.angle || lineTilt;
+  else if (focus || retryTilt) angle = labelTilt(image, angle);
   const centerX = x + width / 2, centerY = y + height / 2;
   const scale = focus ? Math.min(2, 850 / width) : 1;
   const cos = Math.cos(angle), sin = Math.sin(angle);

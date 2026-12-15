@@ -28,11 +28,32 @@ export function inkOnCard({data, width, height}) {
       if (paper[at + cols]) { queue[count++] = at + cols; paper[at + cols] = 0; }
     }
     const w = right - left, h = bottom - top;
-    if (w < 12 || h < 6 || w < h || w > h * 8 || w * h > paper.length * .8 || count < w * h * .57) continue;
+    if (w < 12 || h < 6 || w < h || w > h * 8 || w * h > paper.length * .8 || count < w * h * .33) continue;
+    // Measure the card in its own axes. An angled rectangle occupies only a
+    // fraction of its screen-aligned bounding box, even with no occlusion.
+    let xx = 0, xy = 0, yy = 0, sumX = 0, sumY = 0;
+    for (let n = 0; n < count; n++) {
+      const x = queue[n] % cols - left, y = Math.floor(queue[n] / cols) - top;
+      sumX += x; sumY += y; xx += x*x; yy += y*y; xy += x*y;
+    }
+    const angle = .5 * Math.atan2(2 * (xy - sumX * sumY / count),
+      xx - yy - (sumX * sumX - sumY * sumY) / count);
+    if (Math.abs(angle) > Math.PI / 5) continue;
+    const cos = Math.cos(angle), sin = Math.sin(angle);
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (let n = 0; n < count; n++) {
+      const x = queue[n] % cols, y = Math.floor(queue[n] / cols);
+      const u = cos*x + sin*y, v = cos*y - sin*x;
+      u0 = Math.min(u0,u); u1 = Math.max(u1,u);
+      v0 = Math.min(v0,v); v1 = Math.max(v1,v);
+    }
+    if (count < (u1-u0+1) * (v1-v0+1) * .57) continue;
     let x0 = right, y0 = bottom, x1 = left, y1 = top, pixels = 0;
     for (let y = top; y < bottom; y++) {
       for (let x = left; x < right; x++) {
         if (!ink[y * cols + x]) continue;
+        const u = cos*x + sin*y, v = cos*y - sin*x;
+        if (u < u0 || u > u1 || v < v0 || v > v1) continue;
         pixels++;
         x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1);
         y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1);
@@ -43,7 +64,7 @@ export function inkOnCard({data, width, height}) {
         pixels > inkWidth * inkHeight * .75 || inkHeight > h * .85) continue;
     if (region) return null; // Multiple cards remain in the whole-view picker.
     const pad = Math.max(2, Math.ceil(inkHeight * .65));
-    region = {x: Math.max(left, x0 - pad) * step / width, y: Math.max(top, y0 - pad) * step / height,
+    region = {angle, x: Math.max(left, x0 - pad) * step / width, y: Math.max(top, y0 - pad) * step / height,
       right: Math.min(width, Math.min(right, x1 + pad) * step) / width,
       bottom: Math.min(height, Math.min(bottom, y1 + pad) * step) / height,
       inkWidth: inkWidth * step / width, inkHeight: inkHeight * step / height,
