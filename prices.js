@@ -60,6 +60,8 @@ export function cameraPrice(raw, code) {
   const token = text.replace(label, '');
   const amount = printedPrice(token, code);
   if (amount === null || amount <= 0) return null;
+  // Cropped labels can leave just the currency prefix and one or two digits.
+  if (code === 'IDR' && amount < 100) return null;
 
   // After parsing, letters or symbols can only come from a recognized
   // currency, shorthand (25K), menu price or unit price (5000/kg).
