@@ -70,11 +70,14 @@ function twoLoops(points, count, stride, box) {
   return holes === 2;
 }
 
-function components(image, red, local = false) {
+function components(image, red, local = false, fine = false) {
   const {width, height, data} = image;
   const mask = new Uint8Array(width * height), queue = new Int32Array(mask.length);
   // Estimate the paper brightness around each pixel for faded and shadowed tags.
   // An integral image keeps the local average a constant-time lookup per pixel.
+  // A smaller neighborhood separates blurred adjacent strokes on a retry.
+  const radius = fine ? 5 : 15;
+  const contrast = fine ? 12 : 16;
   const stride = width + 1;
   const sums = local ? new Uint32Array(stride * (height + 1)) : null;
   if (local) {
@@ -91,10 +94,10 @@ function components(image, red, local = false) {
     const j = i * 4, r = data[j], g = data[j + 1], b = data[j + 2];
     if (local) {
       const x = i % width, y = Math.floor(i / width);
-      const l = Math.max(0, x - 15), t = Math.max(0, y - 15);
-      const h = Math.min(height, y + 16), w = Math.min(width, x + 16);
+      const l = Math.max(0, x - radius), t = Math.max(0, y - radius);
+      const h = Math.min(height, y + radius + 1), w = Math.min(width, x + radius + 1);
       const total = sums[h * stride + w] - sums[h * stride + l] - sums[t * stride + w] + sums[t * stride + l];
-      mask[i] = Math.max(r, g, b) + 16 < total / ((h - t) * (w - l));
+      mask[i] = Math.max(r, g, b) + contrast < total / ((h - t) * (w - l));
     } else mask[i] = red ? r > 80 && Math.max(g, b) < r * .58 : Math.max(r, g, b) < 115;
   }
   const parts = [];
@@ -122,7 +125,7 @@ function components(image, red, local = false) {
   return parts;
 }
 
-function priceRows(parts, code) {
+function priceRows(parts, code, shelf = false) {
   const rows = [], hits = [];
   for (const box of parts.sort((a, b) => b.h - a.h)) {
     const row = rows.find(r => Math.abs(box.bottom - r.bottom) < r.h * .36 && box.h <= r.h * 1.2);
@@ -144,7 +147,8 @@ function priceRows(parts, code) {
       if (!shorthand && !/^(?:Rp|[$€£¥])?\d+(?:\.\d{2,3})+\.?$|^(?:Rp|[$€£¥])\d+$/.test(text)) continue;
       // A number beside a separate code or unit needs the full text reader.
       const left = group[0].x, right = group.at(-1).right;
-      if (boxes.some(b => !group.includes(b) && b.x < right + h * 2 && b.right > left - h * 2)) continue;
+      if (shelf && !/^\d{1,3}(?:\.\d{3})+$/.test(text)) continue;
+      if (boxes.some(b => (!shelf || b.h >= h * .4) && !group.includes(b) && b.x < right + h * 2 && b.right > left - h * 2)) continue;
       const amount = printedPrice(text, code);
       if (amount !== null) hits.push({amount, x: group[0].x, right: group.at(-1).right,
         y: Math.min(...group.map(b => b.y)), bottom: Math.max(...group.map(b => b.bottom))});
@@ -159,6 +163,17 @@ export function quickPrice(frame, code) {
 }
 
 export function readPixels(image, code, detectTilt = true, geometry = null) {
+  let enhanced;
+  if (geometry?.wholeView && code === 'IDR') {
+    // Detached currency marks can share a baseline with much larger digits.
+    // Relax the small-print exclusion only for multiple complete grouped prices.
+    enhanced = components(image, false, true, geometry.fine);
+    const prices = enhanced ? priceRows(enhanced, code, true) : [];
+    if (prices.length > 1) {
+      geometry.prices = prices;
+      return null;
+    }
+  }
   const redParts = components(image, true), darkParts = components(image, false);
   if (!redParts && !darkParts) return null;
   if (detectTilt) {
@@ -192,7 +207,7 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
   const dark = priceRows(darkParts, code);
   const hits = red.concat(dark);
   if (!hits.length) {
-    const enhanced = components(image, false, true);
+    if (enhanced === undefined) enhanced = components(image, false, true);
     if (enhanced) hits.push(...priceRows(enhanced, code));
   }
   return hits.length === 1 ? {...hits[0], red: red.length === 1} : null;
