@@ -1,15 +1,16 @@
 import {printedPrice, pricesOnLine} from './prices.js';
 
+import {quickPrice} from './quick-price.js';
 import {prepareShelf, checkInkDigits} from './shelf.js';
 
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
-function capture(video, canvas) {
+function capture(video, canvas, maxSide = 960) {
   // Map the entire visible preview through the video's centered object-fit: cover crop.
   const scale = Math.max(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
   const width = video.clientWidth / scale;
   const height = video.clientHeight / scale;
-  const pixels = Math.max(1, Math.round(width * Math.min(1.5, 1280 / Math.max(width, height))));
+  const pixels = Math.max(1, Math.round(width * Math.min(maxSide >= 1280 ? 1.5 : 1, maxSide / Math.max(width, height))));
   const rows = Math.max(1, Math.round(pixels * height / width));
   if (canvas.width !== pixels || canvas.height !== rows) {
     canvas.width = pixels;
@@ -43,6 +44,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const run = session;
     if (!run || run.locked) return;
     run.locked = true;
+    clearTimeout(run.quickTimer);
     run.version++;
     clearTimeout(run.timer);
     if (run.frame !== undefined) video.cancelVideoFrameCallback(run.frame);
@@ -76,14 +78,23 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     nextTag.hidden = still.hidden = true;
     focusAt(null);
     try {
+      // play() can resolve while the frozen tag is still the last painted frame.
+      // Wait for the camera to present a new frame before restarting either reader.
+      const resume = () => { if (session === run && !run.locked) run.read(); };
+      if (video.requestVideoFrameCallback) run.frame = video.requestVideoFrameCallback(resume);
       await video.play();
-      if (session === run) run.read();
+      if (!video.requestVideoFrameCallback && session === run) run.timer = setTimeout(resume, 80);
     } catch { fail(run, 'Camera unavailable. Close and reopen the scanner.'); }
   });
   const wholeView = document.getElementById('whole-view');
   function focusAt(point) {
     if (!session || session.locked) return;
     session.history = [];
+    session.quickRead = false;
+    session.preview = null;
+    session.fullResult = false;
+    session.verifyLarge = false;
+    clearTimeout(session.quickTimer);
     session.focus = point;
     amount = null;
     markers.replaceChildren();
@@ -123,9 +134,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   }
   function stop() {
     if (!session) return;
-    const {stream, timer, frame} = session;
+    const {stream, timer, frame, quickTimer: runQuickTimer} = session;
     session = null;
     clearTimeout(timer);
+    clearTimeout(runQuickTimer);
     if (frame !== undefined) video.cancelVideoFrameCallback(frame);
     stream?.getTracks().forEach(track => track.stop());
     video.srcObject = null;
@@ -154,7 +166,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const initialize = async () => {
       const {default: OCR} = await import('./vendor/ocr/tesseract.js');
       const worker = await OCR.createWorker('eng', 1, {workerPath: asset('worker.min.js'),
-        corePath: asset('tesseract-core-lstm.wasm.js'), langPath: asset(''), workerBlobURL: false,
+        corePath: asset(''), langPath: asset(''), workerBlobURL: false,
         errorHandler: error => {
           rejectJob(error);
           discardReader();
@@ -226,6 +238,27 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     } catch {}
     let pass = 0, lastFocus;
     let nativeMisses = 0;
+    const thumbnail = document.createElement('canvas');
+    function previewFrame(version) {
+      clearTimeout(run.quickTimer);
+      if (session !== run || run.locked || run.version !== version || run.focus || run.fullResult) return;
+      capture(video, thumbnail, 600);
+      const preview = quickPrice(thumbnail, code);
+      if (preview) {
+        amount = preview.amount;
+        display();
+        status.textContent = 'Confirming ' + code + ' ' + amount.toLocaleString('en-US') + '…';
+        if (!run.preview) run.preferred = preview.red ? 2 : 0;
+        run.preview = {amount, x: preview.x / thumbnail.width, y: preview.y / thumbnail.height,
+          time: performance.now(), mediaTime: video.currentTime};
+      } else if (run.preview && performance.now() - run.preview.time > 300) {
+        run.preview = null;
+        amount = null;
+        display();
+        status.textContent = 'Looking for ' + code + ' prices…';
+      }
+      run.quickTimer = setTimeout(() => previewFrame(version), 150);
+    }
     async function read() {
       if (session !== run || run.locked) return;
       const version = run.version;
@@ -236,10 +269,15 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.history = [];
           lastFocus = focus;
         }
+        if (!run.quickRead && !focus) {
+          run.quickRead = true;
+          previewFrame(version);
+        }
         const useNative = detector && !focus;
         const engine = useNative ? null : await fallback();
         if (session !== run || version !== run.version || (!useNative && !engine)) return;
-        capture(video, canvas);
+        const mediaTime = video.currentTime;
+        capture(video, canvas, pass > 0 || focus || run.verifyLarge ? 1280 : 860);
         if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
           snapshot.width = canvas.width;
           snapshot.height = canvas.height;
@@ -301,6 +339,25 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         markPrices(prices, canvas);
         const choice = prices.length === 1 ? prices[0] : null;
+        run.fullResult = prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022);
+        if (run.fullResult) clearTimeout(run.quickTimer);
+        else if (!run.focus && !run.locked) {
+          clearTimeout(run.quickTimer);
+          run.quickTimer = setTimeout(() => previewFrame(version), 150);
+        }
+        // Show a strong full-reader result immediately while checking the lock.
+        amount = choice && (focus || choice.marked || choice.bottom - choice.y >= canvas.height * .022) &&
+          choice.confidence >= 80 ? choice.amount : null;
+        display();
+        if (choice && run.preview && choice.amount !== run.preview.amount && !run.verifyLarge) {
+          run.verifyLarge = true;
+          run.history = [];
+          run.preview = null;
+          amount = null;
+          display();
+          run.timer = setTimeout(read, 0);
+          return;
+        }
         if (prices.length > 1) run.history = [];
         run.history.push(choice);
         if (run.history.length > 4) run.history.shift();
@@ -308,7 +365,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           const tolerance = Math.max(choice.right - choice.x, canvas.width * .08);
           const matches = run.history.filter(p => p && p.amount === choice.amount &&
             Math.hypot(p.x - choice.x, p.y - choice.y) <= tolerance);
-          if (matches.length >= (choice.confidence >= 80 ? 2 : 3)) {
+          const independentMatch = choice.confidence >= 80 && run.preview?.amount === choice.amount &&
+            Math.abs(mediaTime - run.preview.mediaTime) >= .015 && performance.now() - run.preview.time <= 500 &&
+            Math.hypot(choice.x / canvas.width - run.preview.x, choice.y / canvas.height - run.preview.y) < .1;
+          if (independentMatch || matches.length >= (choice.confidence >= 80 ? 2 : 3)) {
             lock(choice.amount);
             return;
           }
