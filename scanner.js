@@ -12,7 +12,8 @@ function capture(video, canvas, maxSide = 960, focus = null) {
   const height = focus ? Math.min(visibleH, width * .7) : visibleH;
   const x = Math.max(0, Math.min(visibleW - width, (focus?.x ?? .5) * visibleW - width / 2));
   const y = Math.max(0, Math.min(visibleH - height, (focus?.y ?? .5) * visibleH - height / 2));
-  const pixels = Math.max(1, Math.round(width * Math.min(maxSide >= 1280 ? 1.5 : 1, maxSide / Math.max(width, height))));
+  const maxScale = maxSide >= 1600 || focus ? 2.5 : maxSide >= 1280 ? 1.5 : 1;
+  const pixels = Math.max(1, Math.round(width * Math.min(maxScale, maxSide / Math.max(width, height))));
   const rows = Math.max(1, Math.round(pixels * height / width));
   if (canvas.width !== pixels || canvas.height !== rows) {
     canvas.width = pixels;
@@ -237,10 +238,17 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const fallback = () => prepareReader().catch(readerError);
 
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}}});
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}
+      });
       if (session !== run) { stream.getTracks().forEach(track => track.stop()); return; }
       run.stream = stream;
-      stream.getVideoTracks()[0].addEventListener('ended', () => fail(run, 'Camera disconnected. Close and reopen to try again.'));
+      const track = stream.getVideoTracks()[0];
+      if (track.getCapabilities?.().focusMode?.includes('continuous')) {
+        track.applyConstraints({advanced: [{focusMode: 'continuous'}]}).catch(() => {});
+      }
+      track.addEventListener('ended', () => fail(run, 'Camera disconnected. Close and reopen to try again.'));
       video.srcObject = stream;
       await video.play();
     } catch (error) {
@@ -264,7 +272,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
 
-    let misses = 0;
+    let misses = 0, smallText = false;
     function previewFrame() {
       clearTimeout(run.quickTimer);
       if (!run.worker || run.busy || session !== run || run.locked) return;
@@ -274,16 +282,27 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       }
       const {version, focus} = run;
       const verifySmall = run.preview?.isolated && run.preview.resolution === 600;
-      const resolution = verifySmall || misses % 3 === 2 ? 820 : 600;
+      // Use the full sensor detail for tiny lettering, then check a fresh
+      // frame at a second scale. Keep ordinary reads inexpensive.
+      let resolution = verifySmall || misses % 3 === 2 ? 820 : 600;
+      if (focus) resolution = 1280;
+      else if (run.multipleUntil && run.shelfResolution) resolution = run.shelfResolution;
+      else if (run.preview?.resolution >= 1600 && !run.preview.isolated) resolution = 1920;
+      else if (run.preview?.isolated && run.preview.resolution >= 1600) {
+        resolution = run.preview.resolution === 1920 ? 1680 : 1920;
+      } else if (!run.preview && (misses % 4 === 3 || (smallText && misses % 2 === 1))) {
+        resolution = 1920;
+      }
       const region = capture(video, thumbnail, resolution, focus);
       const image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
       const {width, height} = image;
       const mediaTime = video.currentTime;
       run.busy = true;
-      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices}}) => {
+      run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices, small}}) => {
         run.busy = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          if (small !== undefined) smallText = small;
           if (prices) {
             // Keep tap targets steady through small movements of the same labels.
             const stable = run.multipleUntil && prices.length === markers.children.length &&
@@ -293,6 +312,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
                   Math.abs(parseFloat(button.style.left) / 100 - price.x / width) < .025 &&
                   Math.abs(parseFloat(button.style.top) / 100 - price.y / height) < .025;
               });
+            run.shelfResolution = resolution;
             run.multipleUntil = performance.now() + 500;
             if (stable) {
               run.quickTimer = setTimeout(previewFrame, 75);
@@ -317,12 +337,15 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
               return;
             }
             run.multipleUntil = 0;
+            run.shelfResolution = null;
             markers.replaceChildren();
             status.textContent = 'Looking for ' + code + ' prices…';
           }
           if (redInk && run.preferred !== 2 && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
-          run.lineTilt = angle ? {angle, redInk, line, time: performance.now()} : null;
-          run.card = card && !focus ? {...card, time: performance.now()} : null;
+          if (resolution < 1600) {
+            run.lineTilt = angle ? {angle, redInk, line, time: performance.now()} : null;
+            run.card = card && !focus ? {...card, time: performance.now()} : null;
+          }
           const x = preview && region.x + preview.x / width * region.w;
           const y = preview && region.y + preview.y / height * region.h;
           const nearTap = !focus || (preview && focus.x >= x - .04 && focus.y >= y - .04 &&
@@ -370,7 +393,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         run.quickTimer = setTimeout(previewFrame, 32);
       };
-      run.worker.postMessage({image, code, focused: Boolean(focus), fine: misses % 3 === 1}, [image.data.buffer]);
+      run.worker.postMessage({image, code, focused: Boolean(focus), detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
     }
     if (run.worker) run.worker.onerror = () => { run.worker?.terminate(); run.worker = null; };
     run.kickPreview = previewFrame;
