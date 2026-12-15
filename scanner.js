@@ -9,11 +9,11 @@ function capture(video, canvas, maxSide = 960, focus = null) {
   // Map the entire visible preview through the video's centered object-fit: cover crop.
   const scale = Math.max(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
   const visibleW = video.clientWidth / scale, visibleH = video.clientHeight / scale;
-  const width = focus ? visibleW * .68 : visibleW;
+  const width = focus ? visibleW * focus.w : visibleW;
   const height = focus ? Math.min(visibleH, width * .7) : visibleH;
   const x = Math.max(0, Math.min(visibleW - width, (focus?.x ?? .5) * visibleW - width / 2));
   const y = Math.max(0, Math.min(visibleH - height, (focus?.y ?? .5) * visibleH - height / 2));
-  const maxScale = maxSide >= 1600 || focus ? 2.5 : maxSide >= 1280 ? 1.5 : 1;
+  const maxScale = focus ? 4 : maxSide >= 1600 ? 2.5 : maxSide >= 1280 ? 1.5 : 1;
   const pixels = Math.max(1, Math.round(width * Math.min(maxScale, maxSide / Math.max(width, height))));
   const rows = Math.max(1, Math.round(pixels * height / width));
   if (canvas.width !== pixels || canvas.height !== rows) {
@@ -290,6 +290,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     } catch {}
     let pass = 0, lastFocus;
     let nativeMisses = 0;
+    const focusedFrame = document.createElement('canvas');
     const thumbnail = document.createElement('canvas');
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
@@ -307,7 +308,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       // Use the full sensor detail for tiny lettering, then check a fresh
       // frame at a second scale. Keep ordinary reads inexpensive.
       let resolution = verifySmall || misses % 3 === 2 ? 820 : 600;
-      if (focus) resolution = 1280;
+      // Alternate between detail and context without moving the viewfinder.
+      if (focus) resolution = run.preview?.resolution === 960 ? 1280 : 960;
       else if (run.multipleUntil && run.shelfResolution) resolution = run.shelfResolution;
       else if (run.preview?.resolution >= 1600 && !run.preview.isolated) resolution = 1920;
       else if (run.preview?.isolated && run.preview.resolution >= 1600) {
@@ -315,7 +317,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       } else if (!run.preview && (misses % 4 === 3 || (smallText && misses % 2 === 1))) {
         resolution = 1920;
       }
-      const region = capture(video, thumbnail, resolution, focus);
+      const crop = focus && {...focus, w: [.68, .38, .9][misses % 3]};
+      if (focus) capture(video, focusedFrame, 1280);
+      const region = capture(video, thumbnail, resolution, crop);
       const image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
       const {width, height} = image;
       const mediaTime = video.currentTime;
@@ -325,7 +329,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
           if (small !== undefined) smallText = small;
-          if (prices) {
+          if (prices && !focus) {
             // Keep tap targets steady through small movements of the same labels.
             const stable = run.multipleUntil && prices.length === markers.children.length &&
               prices.every((price, i) => {
@@ -370,12 +374,21 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             run.lineTilt = angle ? {angle, redInk, line, time: performance.now()} : null;
             run.card = card && !focus ? {...card, time: performance.now()} : null;
           }
-          const x = preview && region.x + preview.x / width * region.w;
-          const y = preview && region.y + preview.y / height * region.h;
-          const nearTap = !focus || (preview && focus.x >= x - .04 && focus.y >= y - .04 &&
-            focus.x <= region.x + preview.right / width * region.w + .04 &&
-            focus.y <= region.y + preview.bottom / height * region.h + .04);
-          if (preview && nearTap && acceptReading(run, preview.amount, mediaTime)) {
+          // A tightly cropped price can lose its leading digit. Only use
+          // complete candidates near the tap and map them to the full view.
+          if (focus) {
+            const candidates = prices || (preview ? [preview] : []);
+            const matches = candidates.filter(price =>
+              price.x > 2 && price.right < width - 2 && price.y > 2 && price.bottom < height - 2 &&
+              focus.x >= region.x + price.x / width * region.w - .04 &&
+              focus.x <= region.x + price.right / width * region.w + .04 &&
+              focus.y >= region.y + price.y / height * region.h - .04 &&
+              focus.y <= region.y + price.bottom / height * region.h + .04);
+            preview = matches.length === 1 ? matches[0] : null;
+          }
+          if (preview && acceptReading(run, preview.amount, mediaTime)) {
+            const x = region.x + preview.x / width * region.w;
+            const y = region.y + preview.y / height * region.h;
             const previous = run.preview;
             amount = preview.amount;
             display();
@@ -387,13 +400,13 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             }
             run.preview = {amount, x, y, resolution, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
-            if (!focus) {
-              still.width = width;
-              still.height = height;
-              still.getContext('2d').drawImage(thumbnail, 0, 0);
-              markPrices([preview], thumbnail);
-              run.method = null;
-            }
+            const frame = focus ? focusedFrame : thumbnail;
+            still.width = frame.width;
+            still.height = frame.height;
+            still.getContext('2d').drawImage(frame, 0, 0);
+            markPrices([{amount, x, y, right: x + run.preview.w, bottom: y + run.preview.h}],
+              {width: 1, height: 1});
+            run.method = null;
             // On reopen the camera may present the last tag for a few frames.
             // Show it immediately but allow the live stream to settle before freezing.
             if (performance.now() - run.searchStarted >= 180 &&
@@ -418,7 +431,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         run.quickTimer = setTimeout(previewFrame, 32);
       };
-      run.worker.postMessage({image, code, focused: Boolean(focus), detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
+      run.worker.postMessage({image, code, detail: resolution >= 1600, fine: resolution < 1600 && misses % 3 === 1}, [image.data.buffer]);
     }
     if (run.worker) run.worker.onerror = () => { run.worker?.terminate(); run.worker = null; };
     run.kickPreview = previewFrame;
@@ -512,7 +525,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           const lineBox = !focus && !verifyBox && !inkBox && pass % 3 !== 2 ? orientation?.line : null;
           // Try the opposite reading direction when the price has no clear separator.
           if (pass % 6 >= 3 && !hint) tilt += Math.PI;
-          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox || lineBox, redInk, pass % 3 === 1, tilt);
+          const tapBox = focus && {...focus, w: [.72, .4, .9][pass % 3]};
+          const restore = prepareShelf(canvas, patch, tapBox || verifyBox || inkBox || lineBox, redInk, pass % 3 === 1, tilt);
           if (method === 1) reduceLabelColor(patch);
           const {data} = await engine(patch, Boolean(inkBox || lineBox));
           for (const block of data.blocks || []) {
@@ -600,8 +614,8 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         }
-        const searching = performance.now() - run.searchStarted < 1600 ? 'Looking for ' + code + ' prices…' :
-          focus ? 'Move closer until the digits are clear' : 'Tap the price for a closer scan';
+        const searching = focus ? 'Reading this label…' : performance.now() - run.searchStarted < 1600
+          ? 'Looking for ' + code + ' prices…' : 'Tap a price to focus';
         const message = prices.length > 1 ? 'Tap the price to lock' :
           choice ? 'Confirming ' + code + ' ' + choice.amount.toLocaleString('en-US') + '…' : searching;
         if (status.textContent !== message) status.textContent = message;
