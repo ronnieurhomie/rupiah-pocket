@@ -3,14 +3,14 @@ import {inkOnCard} from './tag-region.js';
 
 accelerate().catch(() => {}); // Scalar inference on browsers without WASM SIMD.
 
-self.onmessage = ({data: {image, code, focused, fine}}) => {
-  const geometry = {wholeView: !focused, fine};
+self.onmessage = ({data: {image, code, focused, fine, detail}}) => {
+  const geometry = {wholeView: !focused, fine, detail};
   let preview = readPixels(image, code, true, geometry);
   if (geometry.prices) {
     self.postMessage({prices: geometry.prices});
     return;
   }
-  const card = !preview || preview.red ? inkOnCard(image) : null;
+  const card = !detail && (!preview || preview.red) ? inkOnCard(image) : null;
   if (card && !preview) {
     // Retry on the entire card, keeping currency marks, units and other prices
     // for context while excluding the texture outside its border.

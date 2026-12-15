@@ -87,7 +87,7 @@ function twoLoops(points, count, stride, box) {
   return holes === 2;
 }
 
-function components(image, red, local = false, fine = false) {
+function components(image, red, local = false, fine = false, detail = false) {
   const {width, height, data} = image;
   const mask = new Uint8Array(width * height), queue = new Int32Array(mask.length);
   // Estimate the paper brightness around each pixel for faded and shadowed tags.
@@ -134,7 +134,10 @@ function components(image, red, local = false, fine = false) {
     }
     const h = bottom - y0, w = right - x0;
     if (h < 2 || w < 2 || size < 4 || h > height * .45 || w > width * .25) continue;
-    if (parts.length >= 180) return null;
+    // A full-resolution shelf can have hundreds of small product letters.
+    // Skip tiny specks while retaining punctuation beside distant digits.
+    if (detail && h < 3 && w < 3) continue;
+    if (parts.length >= (detail ? 900 : 180)) return null;
     const box = {x: x0, y: y0, right, bottom, h};
     box.char = h >= 10 && w < h * 1.6 ? glyph(queue, size, width, box) : '?';
     parts.push(box);
@@ -184,13 +187,18 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
   if (geometry?.wholeView) {
     // Detached currency marks can share a baseline with much larger digits.
     // Relax the small-print exclusion only for multiple complete grouped prices.
-    enhanced = components(image, false, true, geometry.fine);
+    enhanced = components(image, false, true, geometry.fine, geometry.detail);
+    if (!enhanced && !geometry.detail) geometry.small = true;
     const prices = enhanced && code === 'IDR' ? priceRows(enhanced, code, true) : [];
     if (prices.length > 1) {
       geometry.prices = prices;
       return null;
     }
     if (enhanced) {
+      if (!geometry.detail) {
+        // At thumbnail scale several neighboring digits may merge.
+        geometry.small = enhanced.some(b => b.h >= 4 && b.h < 12 && b.right - b.x < b.h * 8);
+      }
       const hits = priceRows(enhanced, code);
       // Stacked shelf prices need separate targets. Slanted text can split
       // into several fragments, so require distinct, non-overlapping lines.
@@ -207,11 +215,14 @@ export function readPixels(image, code, detectTilt = true, geometry = null) {
         // contain a second price, so leave those scenes to the full reader.
         const height = hit.bottom - hit.y;
         const isolated = enhanced.every(box => box.h < height * .55 ||
+          (box.x < hit.x && box.right > hit.right && box.y < hit.y && box.bottom > hit.bottom) ||
           (box.x >= hit.x && box.right <= hit.right && box.y >= hit.y && box.bottom <= hit.bottom));
-        if (isolated) return {...hit, isolated};
+        if (isolated || geometry.detail) return {...hit, isolated};
       }
     }
   }
+  // Avoid running several full-resolution passes on the same camera frame.
+  if (geometry?.detail) return null;
   const redParts = components(image, true), darkParts = components(image, false);
   if (!redParts && !darkParts) return null;
   if (detectTilt) {
