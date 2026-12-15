@@ -1,9 +1,13 @@
-import {parseAmount, applyKey} from './amount.js';
-import {DEFAULT_CURRENCIES, positive, primaryRates, fallbackRates, restoreRates, selectedCurrencies, needsRefresh} from './rates.js';
+import {applyKey} from './amount.js';
+import {DEFAULT_CURRENCIES, primaryRates, fallbackRates, restoreRates, selectedCurrencies, needsRefresh} from './rates.js';
+
+import {setupScanner} from './scanner.js';
+import {convertAmount, parseSourceAmount} from './prices.js';
 
 const $ = id => document.getElementById(id);
 const input = $('amt'), main = document.querySelector('main'), dialog = $('currency-dialog');
 const rateKey = 'idr-quick-rates-v2', preferenceKey = 'rupiah-pocket-currencies-v1';
+let source = 'IDR';
 let busy = false, failed = false, registration;
 let rates = {values: {USD: 0.00005484872814705489, TWD: 0.0018052908188372519, MYR: 0.00022413751756491094}, dataTime: Date.parse('2026-11-14T00:02:31Z'), fetchedAt: 0, source: 'bootstrap'};
 let currencies = [...DEFAULT_CURRENCIES], draft = [];
@@ -13,6 +17,8 @@ const formatters = new Map();
 
 try {
   rates = restoreRates(JSON.parse(localStorage.getItem(rateKey))) || restoreRates(JSON.parse(localStorage.getItem('idr-quick-rates-v1'))) || rates;
+  const savedSource = localStorage.getItem('pocket-rates-source');
+  if (/^[A-Z]{3}$/.test(savedSource)) source = savedSource;
   currencies = selectedCurrencies(JSON.parse(localStorage.getItem(preferenceKey)));
 } catch {}
 try {
@@ -81,15 +87,23 @@ function buildResults() {
 }
 
 function render() {
-  const amount = parseAmount(input.value);
+  const codes = [...new Set(['IDR', ...Object.keys(rates.values), source])].sort();
+  if ($('source').options.length !== codes.length || codes.some((code, i) => $('source').options[i]?.value !== code)) {
+    $('source').replaceChildren(...codes.map(code => new Option(code, code)));
+  }
+  $('source').value = source;
+  $('amount-unit').hidden = source !== 'IDR';
+  const amount = parseSourceAmount(input.value, source);
   for (const code of currencies) {
-    const output = $(code.toLowerCase()), available = positive(rates.values[code]);
-    output.textContent = amount === null || !available ? '—' : resultText(amount * rates.values[code], code);
+    const output = $(code.toLowerCase());
+    const value = convertAmount(amount, source, code, rates.values);
+    const available = value !== null || convertAmount(1, source, code, rates.values) !== null;
+    output.textContent = value === null ? '—' : resultText(value, code);
     output.title = available ? currencyName(code) : 'No saved rate. Connect to update.';
     output.setAttribute('aria-label', output.textContent + ' ' + code + (available ? '' : ', no saved rate'));
   }
   const invalid = amount === null && input.value.trim();
-  $('full').textContent = amount === null ? (invalid ? 'Invalid amount' : 'Enter an amount') : 'Rp ' + amount.toLocaleString('en-US');
+  $('full').textContent = amount === null ? (invalid ? 'Invalid amount' : 'Enter an amount') : (source === 'IDR' ? 'Rp' : source) + ' ' + amount.toLocaleString('en-US', {maximumFractionDigits: 8});
   $('full').classList.toggle('error', !!invalid);
   const state = !navigator.onLine ? ' · Offline' : failed ? ' · Saved data' : rates.source === 'bootstrap' ? ' · Built-in estimate' : '';
   const date = new Intl.DateTimeFormat('sv-SE', {year: 'numeric', month: '2-digit', day: '2-digit'}).format(rates.dataTime);
@@ -97,7 +111,23 @@ function render() {
   $('rate-source').textContent = rates.source === 'fawaz' ? 'Rates by currency-api' : 'Rates By Exchange Rate API';
   $('rate-source').href = rates.source === 'fawaz' ? 'https://github.com/fawazahmed0/exchange-api' : 'https://www.exchangerate-api.com';
   fitResults();
+  refreshScan();
 }
+
+$('source').addEventListener('change', () => {
+  source = $('source').value;
+  input.value = '';
+  try { localStorage.setItem('pocket-rates-source', source); } catch {}
+  render();
+});
+const refreshScan = setupScanner({
+  onOpen: closeNative,
+  sourceCode: () => source,
+  conversions: amount => currencies.map(code => {
+    const value = convertAmount(amount, source, code, rates.values);
+    return code + ' ' + (value === null ? '—' : resultText(value, code));
+  })
+});
 
 function press(key) { input.value = applyKey(input.value, key); render(); }
 const keyboard = $('native').innerHTML;
@@ -150,7 +180,7 @@ function updateChoices() {
 function openCurrencies() {
   closeNative();
   draft = [...currencies]; $('currency-search').value = '';
-  const codes = [...new Set([...currencies, ...Object.keys(rates.values)])];
+  const codes = [...new Set([...currencies, 'IDR', ...Object.keys(rates.values)])];
   codes.sort((a, b) => {
     const aIndex = currencies.indexOf(a), bIndex = currencies.indexOf(b);
     if (aIndex >= 0 || bIndex >= 0) return (aIndex < 0 ? Infinity : aIndex) - (bIndex < 0 ? Infinity : bIndex);

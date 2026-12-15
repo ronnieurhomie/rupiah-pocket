@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#fafbf9">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="Rupiah Pocket">
+  <meta name="apple-mobile-web-app-title" content="Pocket Rates">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="description" content="Quick rupiah conversions for travel. Choose up to three currencies, save daily rates, and calculate offline.">
-  <title>Rupiah Pocket</title>
+  <meta name="description" content="Scan or enter prices for quick currency conversions. Choose up to three currencies, save daily rates, and calculate offline.">
+  <title>Pocket Rates</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
   <link rel="stylesheet" href="./styles.css">
@@ -16,16 +16,17 @@
 </head>
 <body>
   <main class="calculator">
-    <header class="app-header"><h1>Rupiah Pocket</h1></header>
+    <header class="app-header"><h1>Pocket Rates</h1></header>
     <div class="reader">
       <section id="results" class="results" aria-label="Conversions"></section>
-      <section class="amount" aria-label="Rupiah amount">
+      <section class="amount" aria-label="Source amount">
         <div class="amount-entry">
-          <label for="amt"><span>IDR</span><span class="amount-unit">× 1,000</span></label>
-          <input id="amt" aria-describedby="full" readonly inputmode="none" type="text" placeholder="0" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+          <div class="source-field"><select id="source" aria-label="Price currency"></select><span id="amount-unit" class="amount-unit">× 1,000</span></div>
+          <input id="amt" aria-label="Amount" aria-describedby="full" readonly inputmode="none" type="text" placeholder="0" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
         </div>
         <div class="amount-tools">
           <div id="full">Enter an amount</div>
+          <button id="scan" aria-haspopup="dialog">Scan price</button>
           <button id="native" aria-label="Phone keyboard" title="Phone keyboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M5 9h2m2 0h2m2 0h2m2 0h2M5 12h2m2 0h2m2 0h2m2 0h2M7 16h10"/></svg></button>
           <button id="clear" aria-label="Clear amount">Clear</button>
         </div>
@@ -54,6 +55,13 @@
       <input id="currency-search" type="search" aria-label="Search currencies" placeholder="Search currencies" autocomplete="off" spellcheck="false">
       <div id="currency-options" class="currency-options" role="group" aria-label="Available currencies" aria-describedby="currency-hint"></div>
     </form>
+  </dialog>
+  <dialog id="scanner" aria-labelledby="scan-title">
+    <header><h2 id="scan-title">Scan price</h2><button id="scan-close" autofocus>Close</button></header>
+    <p>Center one printed price inside the frame.</p>
+    <div class="viewfinder"><video id="preview" autoplay playsinline muted></video><div class="scan-frame"></div></div>
+    <p id="scan-status" role="status"></p>
+    <div id="scan-results" aria-live="polite"></div>
   </dialog>
 </body>
 </html>

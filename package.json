@@ -1,8 +1,8 @@
 {
-  "name": "rupiah-pocket",
+  "name": "pocket-rates",
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test-amount.mjs && node test-rates.mjs"
+    "test": "node test-amount.mjs && node test-rates.mjs && node test-prices.mjs"
   }
 }

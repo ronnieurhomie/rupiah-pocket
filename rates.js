@@ -33,7 +33,7 @@ export function restoreRates(saved) {
 
 export function selectedCurrencies(saved) {
   if (!Array.isArray(saved)) return [...DEFAULT_CURRENCIES];
-  const codes = [...new Set(saved.filter(code => typeof code === 'string' && currencyCode(code)))].slice(0, 3);
+  const codes = [...new Set(saved.filter(code => typeof code === 'string' && (code === 'IDR' || currencyCode(code))))].slice(0, 3);
   return codes.length ? codes : [...DEFAULT_CURRENCIES];
 }
 
