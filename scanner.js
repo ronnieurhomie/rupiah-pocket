@@ -1,4 +1,4 @@
-import {printedPrice, pricesOnLine} from './prices.js';
+import {cameraPrice, pricesOnLine} from './prices.js';
 
 import {prepareShelf, checkInkDigits} from './shelf.js';
 
@@ -507,7 +507,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           try {
             const lines = await detector.detect(canvas);
             for (const line of lines) {
-              const amount = printedPrice(line.rawValue, code);
+              const amount = cameraPrice(line.rawValue, code);
               const box = line.boundingBox;
               if (amount !== null) prices.push({amount, marked: /[\p{Sc}\p{L}.,]/u.test(line.rawValue), confidence: 95, x: box.x, y: box.y, right: box.right, bottom: box.bottom});
             }

@@ -2,7 +2,7 @@
 // Only an unambiguous, complete price is eligible. Full OCR verifies every lock.
 import {baselineAngle, straighten} from './tilt.js';
 import {layers} from './glyph-model.js';
-import {printedPrice} from './prices.js';
+import {cameraPrice} from './prices.js';
 
 const alphabet = '0123456789Rp$€£¥K?';
 const weights = layers.map(layer => Float32Array.from(atob(layer.bytes), byte => {
@@ -169,7 +169,7 @@ function priceRows(parts, code, shelf = false) {
       const left = group[0].x, right = group.at(-1).right;
       if (shelf && !/^\d{1,3}(?:\.\d{3})+$/.test(text)) continue;
       if (boxes.some(b => (!shelf || b.h >= h * .4) && !group.includes(b) && b.x < right + h * 2 && b.right > left - h * 2)) continue;
-      const amount = printedPrice(text, code);
+      const amount = cameraPrice(text, code);
       if (amount !== null) hits.push({amount, x: group[0].x, right: group.at(-1).right,
         y: Math.min(...group.map(b => b.y)), bottom: Math.max(...group.map(b => b.bottom))});
     }
