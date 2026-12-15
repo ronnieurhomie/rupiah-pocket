@@ -1,23 +1,26 @@
 import {printedPrice, pricesOnLine} from './prices.js';
 
-import {quickPrice} from './quick-price.js';
 import {prepareShelf, checkInkDigits} from './shelf.js';
 
 const asset = name => new URL('./vendor/ocr/' + name, import.meta.url).href;
 
-function capture(video, canvas, maxSide = 960) {
+function capture(video, canvas, maxSide = 960, focus = null) {
   // Map the entire visible preview through the video's centered object-fit: cover crop.
   const scale = Math.max(video.clientWidth / video.videoWidth, video.clientHeight / video.videoHeight);
-  const width = video.clientWidth / scale;
-  const height = video.clientHeight / scale;
+  const visibleW = video.clientWidth / scale, visibleH = video.clientHeight / scale;
+  const width = focus ? visibleW * .68 : visibleW;
+  const height = focus ? Math.min(visibleH, width * .7) : visibleH;
+  const x = Math.max(0, Math.min(visibleW - width, (focus?.x ?? .5) * visibleW - width / 2));
+  const y = Math.max(0, Math.min(visibleH - height, (focus?.y ?? .5) * visibleH - height / 2));
   const pixels = Math.max(1, Math.round(width * Math.min(maxSide >= 1280 ? 1.5 : 1, maxSide / Math.max(width, height))));
   const rows = Math.max(1, Math.round(pixels * height / width));
   if (canvas.width !== pixels || canvas.height !== rows) {
     canvas.width = pixels;
     canvas.height = rows;
   }
-  canvas.getContext('2d', {willReadFrequently: true}).drawImage(video, (video.videoWidth - width) / 2,
-    (video.videoHeight - height) / 2, width, height, 0, 0, canvas.width, canvas.height);
+  canvas.getContext('2d', {willReadFrequently: true}).drawImage(video, (video.videoWidth - visibleW) / 2 + x,
+    (video.videoHeight - visibleH) / 2 + y, width, height, 0, 0, canvas.width, canvas.height);
+  return {x: x / visibleW, y: y / visibleH, w: width / visibleW, h: height / visibleH};
 }
 
 // On colored stickers the tag outline can be stronger than its lettering.
@@ -90,12 +93,13 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   function focusAt(point) {
     if (!session || session.locked) return;
     session.history = [];
-    session.quickRead = false;
     session.preview = null;
-    session.fullResult = false;
+    session.fullUntil = 0;
     session.verifyLarge = false;
+    session.searchStarted = performance.now();
     clearTimeout(session.quickTimer);
     session.focus = point;
+    session.kickPreview?.();
     amount = null;
     markers.replaceChildren();
     wholeView.hidden = !point;
@@ -135,6 +139,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   function stop() {
     if (!session) return;
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
+    session.worker?.terminate();
     session = null;
     clearTimeout(timer);
     clearTimeout(runQuickTimer);
@@ -231,6 +236,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const canvas = document.createElement('canvas');
     const patch = document.createElement('canvas');
     const snapshot = document.createElement('canvas');
+    run.searchStarted = performance.now();
     run.preferred = 0;
     try {
       const saved = Number(localStorage.getItem('pocket-reader-' + code));
@@ -239,25 +245,76 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     let pass = 0, lastFocus;
     let nativeMisses = 0;
     const thumbnail = document.createElement('canvas');
-    function previewFrame(version) {
+    // Preview has its own clock: an empty OCR result must never delay the next
+    // lightweight read. Transfer one image at a time, dropping stale results.
+    try { run.worker = new Worker(new URL('./preview-worker.js', import.meta.url), {type: 'module'}); } catch {}
+    let pending = false, misses = 0;
+    function previewFrame() {
       clearTimeout(run.quickTimer);
-      if (session !== run || run.locked || run.version !== version || run.focus || run.fullResult) return;
-      capture(video, thumbnail, 600);
-      const preview = quickPrice(thumbnail, code);
-      if (preview) {
-        amount = preview.amount;
-        display();
-        status.textContent = 'Confirming ' + code + ' ' + amount.toLocaleString('en-US') + '…';
-        if (!run.preview) run.preferred = preview.red ? 2 : 0;
-        run.preview = {amount, x: preview.x / thumbnail.width, y: preview.y / thumbnail.height,
-          time: performance.now(), mediaTime: video.currentTime};
-      } else if (run.preview && performance.now() - run.preview.time > 300) {
-        run.preview = null;
-        amount = null;
-        display();
-        status.textContent = 'Looking for ' + code + ' prices…';
+      if (!run.worker || pending || session !== run || run.locked) return;
+      if (performance.now() < run.fullUntil || video.paused || video.readyState < 2) {
+        run.quickTimer = setTimeout(previewFrame, 85);
+        return;
       }
-      run.quickTimer = setTimeout(() => previewFrame(version), 150);
+      const {version, focus} = run;
+      const region = capture(video, thumbnail, misses % 3 === 2 ? 820 : 600, focus);
+      const image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
+      const {width, height} = image;
+      const mediaTime = video.currentTime;
+      pending = true;
+      run.worker.onmessage = ({data: preview}) => {
+        pending = false;
+        if (session !== run || run.locked) return;
+        if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          const x = preview && region.x + preview.x / width * region.w;
+          const y = preview && region.y + preview.y / height * region.h;
+          const nearTap = !focus || (preview && focus.x >= x - .04 && focus.y >= y - .04 &&
+            focus.x <= region.x + preview.right / width * region.w + .04 &&
+            focus.y <= region.y + preview.bottom / height * region.h + .04);
+          if (preview && nearTap) {
+            amount = preview.amount;
+            display();
+            status.textContent = 'Confirming ' + code + ' ' + amount.toLocaleString('en-US') + '…';
+            if (run.preview?.amount !== amount) {
+              run.preferred = preview.red ? 2 : 0;
+              pass = 0;
+            }
+            run.preview = {amount, x, y, w: (preview.right - preview.x) / width * region.w,
+              h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
+            misses = 0;
+          } else {
+            misses++;
+            if (run.preview && performance.now() - run.preview.time > 350) {
+              run.preview = null;
+              amount = null;
+              display();
+              status.textContent = 'Looking for ' + code + ' prices…';
+            }
+          }
+        }
+        run.quickTimer = setTimeout(previewFrame, 75);
+      };
+      run.worker.postMessage({image, code}, [image.data.buffer]);
+    }
+    if (run.worker) run.worker.onerror = () => { run.worker?.terminate(); run.worker = null; };
+    run.kickPreview = previewFrame;
+    previewFrame();
+    const sample = document.createElement('canvas');
+    sample.width = 48;
+    sample.height = 64;
+    const sampleContext = sample.getContext('2d', {willReadFrequently: true});
+    let previousMiss = null, missAt = 0;
+    function sceneSample() {
+      sampleContext.drawImage(video, 0, 0, sample.width, sample.height);
+      return sampleContext.getImageData(0, 0, sample.width, sample.height).data;
+    }
+    function changed(a, b) {
+      let changedPixels = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) +
+            Math.abs(a[i + 2] - b[i + 2]) > 42 && ++changedPixels >= 8) return true;
+      }
+      return false;
     }
     async function read() {
       if (session !== run || run.locked) return;
@@ -269,21 +326,32 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.history = [];
           lastFocus = focus;
         }
-        if (!run.quickRead && !focus) {
-          run.quickRead = true;
-          previewFrame(version);
-        }
+        const hint = run.preview;
+        // A full scene read has already ruled out competing candidates. Verify
+        // the next matching preview on fresh pixels around the digits themselves.
+        const verifyBox = !detector && !focus && hint && run.history.length && !run.verifyLarge &&
+          performance.now() - hint.time < 450 && run.history.every(p => !p || p.amount === hint.amount)
+          ? {x: hint.x + hint.w / 2, y: hint.y + hint.h / 2,
+             w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
         const useNative = detector && !focus;
         const engine = useNative ? null : await fallback();
         if (session !== run || version !== run.version || (!useNative && !engine)) return;
+        const scene = sceneSample();
+        // After trying the available modes, save the expensive read for new
+        // camera content. A periodic retry still catches subpixel changes.
+        if (!focus && !run.preview && previousMiss && pass >= 2 &&
+            performance.now() - missAt < 750 && !changed(scene, previousMiss)) {
+          run.timer = setTimeout(read, 60);
+          return;
+        }
         const mediaTime = video.currentTime;
-        capture(video, canvas, pass > 0 || focus || run.verifyLarge ? 1280 : 860);
+        capture(video, canvas, (pass % 3 === 2) || focus || run.verifyLarge ? 1280 : 860);
         if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
           snapshot.width = canvas.width;
           snapshot.height = canvas.height;
         }
         snapshot.getContext('2d').drawImage(canvas, 0, 0);
-        const method = (run.preferred + pass) % 3;
+        const method = verifyBox ? run.preferred : (run.preferred + pass) % 3;
         let prices = [];
         if (useNative) {
           try {
@@ -302,7 +370,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
         } else {
           const redInk = method === 2;
-          const restore = prepareShelf(canvas, patch, focus, redInk);
+          const restore = prepareShelf(canvas, patch, focus || verifyBox, redInk);
           if (method === 1) reduceLabelColor(patch);
           const {data} = await engine(patch);
           for (const block of data.blocks || []) {
@@ -325,6 +393,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         if (session !== run || version !== run.version || run.locked) return;
         if (focus !== run.focus) { run.timer = setTimeout(read, 0); return; }
+        if (verifyBox && (!prices.length || prices.some(p => p.amount !== hint.amount))) {
+          run.verifyLarge = true;
+          run.timer = setTimeout(read, 0);
+          return;
+        }
         // Keep other plausible prices selectable. Small unmarked inventory
         // numbers beneath a much larger marked price are usually shelf metadata.
         const markedHeight = Math.max(0, ...prices.filter(p => p.marked).map(p => p.bottom - p.y));
@@ -339,17 +412,16 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         markPrices(prices, canvas);
         const choice = prices.length === 1 ? prices[0] : null;
-        run.fullResult = prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022);
-        if (run.fullResult) clearTimeout(run.quickTimer);
-        else if (!run.focus && !run.locked) {
-          clearTimeout(run.quickTimer);
-          run.quickTimer = setTimeout(() => previewFrame(version), 150);
-        }
+        const fullResult = prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022);
+        previousMiss = fullResult ? null : scene;
+        if (!fullResult) missAt = performance.now();
+        run.fullUntil = fullResult ? performance.now() + 350 : 0;
+        const freshPreview = !fullResult && run.preview && performance.now() - run.preview.time < 350;
         // Show a strong full-reader result immediately while checking the lock.
         amount = choice && (focus || choice.marked || choice.bottom - choice.y >= canvas.height * .022) &&
-          choice.confidence >= 80 ? choice.amount : null;
+          choice.confidence >= 80 ? choice.amount : freshPreview ? run.preview.amount : null;
         display();
-        if (choice && run.preview && choice.amount !== run.preview.amount && !run.verifyLarge) {
+        if (choice && fullResult && run.preview && choice.amount !== run.preview.amount && !run.verifyLarge) {
           run.verifyLarge = true;
           run.history = [];
           run.preview = null;
@@ -373,8 +445,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             return;
           }
         }
+        const searching = performance.now() - run.searchStarted < 1600 ? 'Looking for ' + code + ' prices…' :
+          focus ? 'Move closer until the digits are clear' : 'Tap the price for a closer scan';
         const message = prices.length > 1 ? 'Tap the price to lock' :
-          choice ? 'Confirming ' + code + ' ' + choice.amount.toLocaleString('en-US') + '…' : 'Looking for ' + code + ' prices…';
+          (choice || freshPreview) ? 'Confirming ' + code + ' ' + (freshPreview ? run.preview.amount : choice.amount).toLocaleString('en-US') + '…' : searching;
         if (status.textContent !== message) status.textContent = message;
         // Align the next read with fresh camera pixels when the browser supports it.
         if (video.requestVideoFrameCallback) run.frame = video.requestVideoFrameCallback(read);

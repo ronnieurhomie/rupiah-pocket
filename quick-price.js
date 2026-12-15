@@ -69,12 +69,32 @@ function twoLoops(points, count, stride, box) {
   return holes === 2;
 }
 
-function components(image, red) {
+function components(image, red, local = false) {
   const {width, height, data} = image;
   const mask = new Uint8Array(width * height), queue = new Int32Array(mask.length);
+  // Estimate the paper brightness around each pixel for faded and shadowed tags.
+  // An integral image keeps the local average a constant-time lookup per pixel.
+  const stride = width + 1;
+  const sums = local ? new Uint32Array(stride * (height + 1)) : null;
+  if (local) {
+    for (let y = 0; y < height; y++) {
+      let sum = 0;
+      for (let x = 0; x < width; x++) {
+        const j = (y * width + x) * 4;
+        sum += Math.max(data[j], data[j + 1], data[j + 2]);
+        sums[(y + 1) * stride + x + 1] = sum + sums[y * stride + x + 1];
+      }
+    }
+  }
   for (let i = 0; i < mask.length; i++) {
     const j = i * 4, r = data[j], g = data[j + 1], b = data[j + 2];
-    mask[i] = red ? r > 80 && Math.max(g, b) < r * .58 : Math.max(r, g, b) < 115;
+    if (local) {
+      const x = i % width, y = Math.floor(i / width);
+      const l = Math.max(0, x - 15), t = Math.max(0, y - 15);
+      const h = Math.min(height, y + 16), w = Math.min(width, x + 16);
+      const total = sums[h * stride + w] - sums[h * stride + l] - sums[t * stride + w] + sums[t * stride + l];
+      mask[i] = Math.max(r, g, b) + 16 < total / ((h - t) * (w - l));
+    } else mask[i] = red ? r > 80 && Math.max(g, b) < r * .58 : Math.max(r, g, b) < 115;
   }
   const parts = [];
   for (let i = 0; i < mask.length; i++) {
@@ -119,7 +139,8 @@ function priceRows(parts, code) {
     for (const group of groups) {
       const text = group.map(b => b.h < h * .3 && b.right - b.x < h * .28 ? '.' : b.char).join('');
       // A bare integer could be an item number, a weight or a barcode.
-      if (!/^(?:Rp|[$€£¥])?\d+(?:\.\d{2,3})+\.?$|^(?:Rp|[$€£¥])\d+$/.test(text)) continue;
+      const shorthand = code === 'IDR' && /^\d+(?:\.\d{1,2})?K$/.test(text);
+      if (!shorthand && !/^(?:Rp|[$€£¥])?\d+(?:\.\d{2,3})+\.?$|^(?:Rp|[$€£¥])\d+$/.test(text)) continue;
       // A number beside a separate code or unit needs the full text reader.
       const left = group[0].x, right = group.at(-1).right;
       if (boxes.some(b => !group.includes(b) && b.x < right + h * 2 && b.right > left - h * 2)) continue;
@@ -133,11 +154,18 @@ function priceRows(parts, code) {
 
 export function quickPrice(frame, code) {
   const context = frame.getContext('2d', {willReadFrequently: true});
-  const image = context.getImageData(0, 0, frame.width, frame.height);
+  return readPixels(context.getImageData(0, 0, frame.width, frame.height), code);
+}
+
+export function readPixels(image, code) {
   const redParts = components(image, true), darkParts = components(image, false);
   if (!redParts || !darkParts) return null;
   const red = priceRows(redParts, code);
   const dark = priceRows(darkParts, code);
   const hits = red.concat(dark);
+  if (!hits.length) {
+    const enhanced = components(image, false, true);
+    if (enhanced) hits.push(...priceRows(enhanced, code));
+  }
   return hits.length === 1 ? {...hits[0], red: red.length === 1} : null;
 }
