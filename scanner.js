@@ -264,12 +264,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const {width, height} = image;
       const mediaTime = video.currentTime;
       pending = true;
-      run.worker.onmessage = ({data: {preview, card, angle, redInk}}) => {
+      run.worker.onmessage = ({data: {preview, card, angle, redInk, line}}) => {
         pending = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
-          if (redInk && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
-          run.lineTilt = angle ? {angle, redInk, time: performance.now()} : null;
+          if (redInk && run.preferred !== 2 && !run.lineTilt?.redInk) { run.preferred = 2; pass = 0; }
+          run.lineTilt = angle ? {angle, redInk, line, time: performance.now()} : null;
           run.card = card && !focus ? {...card, time: performance.now()} : null;
           const x = preview && region.x + preview.x / width * region.w;
           const y = preview && region.y + preview.y / height * region.h;
@@ -343,12 +343,12 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
              angle: hint.angle, w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
         const card = !focus && !verifyBox && run.card && performance.now() - run.card.time < 600 &&
           (!run.history.some(Boolean) || run.lastCardRead) && pass % 3 !== 2 ? run.card : null;
-        const inkBox = card ? {angle: run.lineTilt?.angle || card.angle, x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
+        const inkBox = card ? {x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
           w: card.right - card.x, h: card.bottom - card.y} : null;
         const scene = sceneSample();
         // After trying the available modes, save the expensive read for new
         // camera content. A periodic retry still catches subpixel changes.
-        if (!focus && !inkBox && !run.preview && previousMiss && pass >= 2 &&
+        if (!focus && !inkBox && !run.preview && previousMiss && pass >= 6 &&
             performance.now() - missAt < 750 && !changed(scene, previousMiss)) {
           run.timer = setTimeout(read, 60);
           return;
@@ -379,11 +379,14 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
         } else {
           const redInk = method === 2;
-          const tilt = run.lineTilt && performance.now() - run.lineTilt.time < 800
-            ? run.lineTilt.angle : 0;
-          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox, redInk, pass % 3 === 1, tilt);
+          const orientation = run.lineTilt && performance.now() - run.lineTilt.time < 800 ? run.lineTilt : null;
+          let tilt = orientation?.angle || card?.angle || 0;
+          const lineBox = !focus && !verifyBox && !inkBox && pass % 3 !== 2 ? orientation?.line : null;
+          // Try the opposite reading direction when the price has no clear separator.
+          if (pass % 6 >= 3 && !hint) tilt += Math.PI;
+          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox || lineBox, redInk, pass % 3 === 1, tilt);
           if (method === 1) reduceLabelColor(patch);
-          const {data} = await engine(patch, Boolean(inkBox));
+          const {data} = await engine(patch, Boolean(inkBox || lineBox));
           for (const block of data.blocks || []) {
             for (const paragraph of block.paragraphs) {
               for (const line of paragraph.lines) {

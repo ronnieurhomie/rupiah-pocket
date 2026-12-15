@@ -1,29 +1,54 @@
 // Estimate a text baseline from similarly sized ink components. Tall strokes
 // and punctuation have different centers, so only compare pairs of similar height.
 export function baselineAngle(parts) {
-  const votes = new Float32Array(61);
-  const chars = parts.filter(b => b.h >= 8 && b.right - b.x < b.h * 1.7);
+  // A line has two possible reading directions. Vote modulo 180 degrees
+  // so nearly vertical pairs agree even when they lean to opposite sides.
+  const votes = new Float32Array(180);
+  const chars = parts.map(box => ({
+    x: (box.x + box.right) / 2, y: (box.y + box.bottom) / 2,
+    size: Math.max(box.h, box.right - box.x)
+  }));
   for (let i = 0; i < chars.length; i++) {
     const a = chars[i];
     for (let j = i + 1; j < chars.length; j++) {
-      const b = chars[j], h = Math.max(a.h, b.h);
-      if (Math.min(a.h, b.h) < h * .72) continue;
-      const dx = (a.x + a.right - b.x - b.right) / 2;
-      if (Math.abs(dx) < h * .65 || Math.abs(dx) > h * 5) continue;
-      const dy = (a.y + a.bottom - b.y - b.bottom) / 2;
-      const degree = Math.round(Math.atan(dy / dx) * 180 / Math.PI);
-      if (Math.abs(degree) <= 30) votes[degree + 30] += h;
+      const b = chars[j], size = Math.max(a.size, b.size);
+      if (size < 8 || Math.min(a.size, b.size) < size * .72) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance < size * .65 || distance > size * 5) continue;
+      const degree = Math.round(Math.atan2(dy, dx) * 180 / Math.PI);
+      votes[(degree + 180) % 180] += size;
     }
   }
   let peak = 0, best = 0;
-  for (let i = 2; i < votes.length - 2; i++) {
-    const weight = votes[i - 2] + votes[i - 1] + votes[i] + votes[i + 1] + votes[i + 2];
+  for (let i = 0; i < votes.length; i++) {
+    let weight = 0, offset = 0;
+    for (let delta = -2; delta <= 2; delta++) {
+      const vote = votes[(i + delta + 180) % 180];
+      weight += vote;
+      offset += delta * vote;
+    }
     if (weight > peak) {
       peak = weight;
-      best = i - 30 + (-2 * votes[i - 2] - votes[i - 1] + votes[i + 1] + 2 * votes[i + 2]) / weight;
+      best = i + offset / weight;
     }
   }
-  return peak >= 22 && Math.abs(best) >= 3 ? best * Math.PI / 180 : 0;
+  if (peak < 22) return 0;
+  let angle = (best > 90 ? best - 180 : best) * Math.PI / 180;
+  if (Math.abs(angle) < Math.PI / 60) angle = 0;
+
+  // Decimal and thousands separators sit below the centers of nearby digits.
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  let direction = 0;
+  for (const dot of chars) {
+    for (const digit of chars) {
+      if (digit.size < 10 || dot.size > digit.size * .34) continue;
+      const dx = (dot.x - digit.x) / digit.size, dy = (dot.y - digit.y) / digit.size;
+      const along = Math.abs(dx * cos + dy * sin), below = dy * cos - dx * sin;
+      if (along < .85 && Math.abs(below) > .23 && Math.abs(below) < .65) direction += Math.sign(below);
+    }
+  }
+  return direction <= -2 ? angle + Math.PI : angle;
 }
 
 // Counter-rotate the pixels before recognition, then map the four corners of a

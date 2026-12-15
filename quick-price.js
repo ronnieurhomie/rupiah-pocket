@@ -160,17 +160,34 @@ export function quickPrice(frame, code) {
 
 export function readPixels(image, code, detectTilt = true, geometry = null) {
   const redParts = components(image, true), darkParts = components(image, false);
-  if (!redParts || !darkParts) return null;
+  if (!redParts && !darkParts) return null;
   if (detectTilt) {
-    const redAngle = baselineAngle(redParts);
-    const angle = redAngle || baselineAngle(darkParts);
+    const redAngle = baselineAngle(redParts || []);
+    const angle = redAngle || baselineAngle(darkParts || []);
     if (geometry) { geometry.angle = angle; geometry.redInk = Boolean(redAngle); }
+    if (geometry && angle && darkParts && redParts) {
+      // A single isolated line can be read at higher resolution. Keep the
+      // entire view when additional lettering could indicate other prices.
+      const parts = [...darkParts, ...redParts];
+      const size = Math.max(...parts.map(b => Math.max(b.h, b.right - b.x)));
+      const sin = Math.sin(angle), cos = Math.cos(angle);
+      const offsets = parts.map(b => ((b.y + b.bottom) * cos - (b.x + b.right) * sin) / 2);
+      if (parts.length >= 3 && Math.max(...offsets) - Math.min(...offsets) < size &&
+          size < Math.min(image.width, image.height) * .25) {
+        const left = Math.min(...parts.map(b => b.x)), right = Math.max(...parts.map(b => b.right));
+        const top = Math.min(...parts.map(b => b.y)), bottom = Math.max(...parts.map(b => b.bottom));
+        geometry.line = {x: (left + right) / (2 * image.width), y: (top + bottom) / (2 * image.height),
+          w: Math.min(1, (right - left + size) / image.width),
+          h: Math.min(1, (bottom - top + size) / image.height)};
+      }
+    }
     if (angle) {
       const rotated = straighten(image, angle);
       const hit = readPixels(rotated.image, code, false);
       if (hit) return rotated.restore(hit);
     }
   }
+  if (!redParts || !darkParts) return null;
   const red = priceRows(redParts, code);
   const dark = priceRows(darkParts, code);
   const hits = red.concat(dark);
