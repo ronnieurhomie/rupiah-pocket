@@ -94,6 +94,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     if (!session || session.locked) return;
     session.history = [];
     session.preview = null;
+    session.card = null;
     session.fullUntil = 0;
     session.verifyLarge = false;
     session.searchStarted = performance.now();
@@ -180,10 +181,10 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       await worker.setParameters({tessedit_pageseg_mode: OCR.PSM.SPARSE_TEXT});
       // A quick close/reopen can overlap the last frame of the previous scan.
       let lastJob = Promise.resolve();
-      return canvas => {
+      return (canvas, singleLine) => {
         const job = lastJob.then(() => new Promise((resolve, reject) => {
           rejectJob = reject;
-          worker.recognize(canvas, {}, {blocks: true}).then(resolve, reject);
+          worker.recognize(canvas, singleLine ? {tessedit_pageseg_mode: OCR.PSM.SINGLE_LINE} : {}, {blocks: true}).then(resolve, reject);
         }));
         lastJob = job.catch(() => {});
         return job;
@@ -262,10 +263,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       const {width, height} = image;
       const mediaTime = video.currentTime;
       pending = true;
-      run.worker.onmessage = ({data: preview}) => {
+      run.worker.onmessage = ({data: {preview, card}}) => {
         pending = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
+          run.card = card && !focus ? {...card, time: performance.now()} : null;
           const x = preview && region.x + preview.x / width * region.w;
           const y = preview && region.y + preview.y / height * region.h;
           const nearTap = !focus || (preview && focus.x >= x - .04 && focus.y >= y - .04 &&
@@ -326,6 +328,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           run.history = [];
           lastFocus = focus;
         }
+        const useNative = detector && !focus && !run.card;
+        const engine = useNative ? null : await fallback();
+        if (session !== run || version !== run.version || (!useNative && !engine)) return;
         const hint = run.preview;
         // A full scene read has already ruled out competing candidates. Verify
         // the next matching preview on fresh pixels around the digits themselves.
@@ -333,25 +338,26 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           performance.now() - hint.time < 450 && run.history.every(p => !p || p.amount === hint.amount)
           ? {x: hint.x + hint.w / 2, y: hint.y + hint.h / 2,
              w: Math.min(1, hint.w + .16), h: Math.min(1, hint.h + .09)} : null;
-        const useNative = detector && !focus;
-        const engine = useNative ? null : await fallback();
-        if (session !== run || version !== run.version || (!useNative && !engine)) return;
+        const card = !focus && !verifyBox && run.card && performance.now() - run.card.time < 600 &&
+          (!run.history.some(Boolean) || run.lastCardRead) && pass % 3 !== 2 ? run.card : null;
+        const inkBox = card ? {x: (card.x + card.right) / 2, y: (card.y + card.bottom) / 2,
+          w: card.right - card.x, h: card.bottom - card.y} : null;
         const scene = sceneSample();
         // After trying the available modes, save the expensive read for new
         // camera content. A periodic retry still catches subpixel changes.
-        if (!focus && !run.preview && previousMiss && pass >= 2 &&
+        if (!focus && !inkBox && !run.preview && previousMiss && pass >= 2 &&
             performance.now() - missAt < 750 && !changed(scene, previousMiss)) {
           run.timer = setTimeout(read, 60);
           return;
         }
         const mediaTime = video.currentTime;
-        capture(video, canvas, (pass % 3 === 2) || focus || run.verifyLarge ? 1280 : 860);
+        capture(video, canvas, (pass % 3 === 2) || focus || inkBox || run.verifyLarge ? 1280 : 860);
         if (snapshot.width !== canvas.width || snapshot.height !== canvas.height) {
           snapshot.width = canvas.width;
           snapshot.height = canvas.height;
         }
         snapshot.getContext('2d').drawImage(canvas, 0, 0);
-        const method = verifyBox ? run.preferred : (run.preferred + pass) % 3;
+        const method = inkBox ? 2 : verifyBox ? run.preferred : (run.preferred + pass) % 3;
         let prices = [];
         if (useNative) {
           try {
@@ -370,9 +376,9 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
         } else {
           const redInk = method === 2;
-          const restore = prepareShelf(canvas, patch, focus || verifyBox, redInk);
+          const restore = prepareShelf(canvas, patch, focus || verifyBox || inkBox, redInk);
           if (method === 1) reduceLabelColor(patch);
-          const {data} = await engine(patch);
+          const {data} = await engine(patch, Boolean(inkBox));
           for (const block of data.blocks || []) {
             for (const paragraph of block.paragraphs) {
               for (const line of paragraph.lines) {
@@ -382,6 +388,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             }
           }
           prices = prices.filter(price => price.confidence >= 35).map(restore);
+          if (inkBox) {
+            // A detached suffix or isolated digit is only part of the ink line.
+            prices = prices.filter(p => p.right - p.x >= card.inkWidth * canvas.width * .65 &&
+              p.bottom - p.y >= card.inkHeight * canvas.height * .4);
+          }
           if (focus) {
             // Ignore the old price above the tap, or a neighboring product number.
             const tx = focus.x * canvas.width, ty = focus.y * canvas.height;
@@ -412,6 +423,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         }
         markPrices(prices, canvas);
         const choice = prices.length === 1 ? prices[0] : null;
+        run.lastCardRead = Boolean(inkBox);
         const fullResult = prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022);
         previousMiss = fullResult ? null : scene;
         if (!fullResult) missAt = performance.now();

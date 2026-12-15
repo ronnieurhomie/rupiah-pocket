@@ -1,3 +1,4 @@
+import {inkOnCard} from './tag-region.js';
 import assert from 'node:assert/strict';
 import {parseSourceAmount, printedPrice, pricesOnLine, convertAmount} from './prices.js';
 for (const [price, code, value] of [
@@ -28,3 +29,21 @@ assert.deepEqual(pricesOnLine(words('2 cups Rp15.000 Rp32.000'), 'IDR').map(p =>
 assert.deepEqual(pricesOnLine(words('Item 42'), 'IDR'), []);
 assert.equal(pricesOnLine(words('Coffee $ 12.50'), 'USD')[0].x, 40);
 console.log('Price scanning and cross-currency checks passed');
+
+const frame = {width: 360, height: 240, data: new Uint8ClampedArray(360 * 240 * 4)};
+function paint(x, y, width, height, color) {
+  for (let row = y; row < y + height; row++) {
+    for (let col = x; col < x + width; col++) frame.data.set(color, (row * frame.width + col) * 4);
+  }
+}
+function tag(x, y) {
+  paint(x, y, 145, 76, [232, 215, 153, 255]);
+  for (let i = 0; i < 5; i++) paint(x + 22 + 16 * i, y + 32, 7, 22, [195, 64, 58, 255]);
+}
+paint(0, 0, 360, 240, [68, 48, 43, 255]);
+assert.equal(inkOnCard(frame), null);
+tag(16, 12);
+const region = inkOnCard(frame);
+assert(region && region.x * frame.width <= 38 && region.right * frame.width >= 109);
+tag(184, 140);
+assert.equal(inkOnCard(frame), null);
