@@ -51,8 +51,18 @@ async def main(url):
             await page.evaluate("window.tag = ''")
             await page.click('#next-tag')
             await page.click('#preview', position={'x': 180, 'y': 320})
+            await page.wait_for_timeout(1800)
+            assert await page.locator('#scan-status').inner_text() == 'Reading this label…'
             await page.evaluate("window.tag = '23.950'")
             await page.wait_for_function("document.querySelector('#scan-results').textContent", timeout=6000)
+            marker = await page.locator('.price-marker').bounding_box()
+            video = await page.locator('#preview').bounding_box()
+            scale = max(video['width'] / 540, video['height'] / 960)
+            # Center of the rendered text in the original camera frame.
+            x = video['x'] + video['width'] / 2 + (257 - 270) * scale
+            y = video['y'] + video['height'] / 2 + (467 - 480) * scale
+            assert marker['x'] <= x <= marker['x'] + marker['width']
+            assert marker['y'] <= y <= marker['y'] + marker['height']
         finally:
             release.set()
         await page.wait_for_function("document.querySelector('#scan-status').textContent === 'Locked · IDR 23,950'",
