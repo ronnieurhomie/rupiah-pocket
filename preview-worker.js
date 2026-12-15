@@ -1,5 +1,7 @@
-import {readPixels} from './quick-price.js';
+import {accelerate, readPixels} from './quick-price.js';
 import {inkOnCard} from './tag-region.js';
+
+accelerate().catch(() => {}); // Scalar inference on browsers without WASM SIMD.
 
 self.onmessage = ({data: {image, code, focused, fine}}) => {
   const geometry = {wholeView: !focused, fine};

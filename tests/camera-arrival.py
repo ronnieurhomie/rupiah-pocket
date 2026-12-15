@@ -44,7 +44,14 @@ async def main(url):
                 timeout=6000)
             print('Low-contrast tag appearance to preview (ms):',
                   await page.evaluate('Math.round(performance.now() - arrived)'), flush=True)
+            await page.wait_for_function("document.querySelector('#scan-status').textContent === 'Locked · IDR 23,950'",
+                                         timeout=5000)
+            print('Neural lock without full OCR (ms):',
+                  await page.evaluate('Math.round(performance.now() - arrived)'), flush=True)
+            await page.evaluate("window.tag = ''")
+            await page.click('#next-tag')
             await page.click('#preview', position={'x': 180, 'y': 320})
+            await page.evaluate("window.tag = '23.950'")
             await page.wait_for_function("document.querySelector('#scan-results').textContent", timeout=6000)
         finally:
             release.set()

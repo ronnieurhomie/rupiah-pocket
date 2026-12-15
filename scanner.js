@@ -125,7 +125,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       button.value = price.amount;
       button.setAttribute('aria-label', 'Convert ' + sourceCode() + ' ' + price.amount);
       button.className = 'price-marker';
-      button.dataset.conversion = prices.length > 1 ? conversions(price.amount)[0] || '' : '';
+      button.dataset.conversion = conversions(price.amount)[0] || '';
       button.style.left = (price.x / canvas.width * 100) + '%';
       button.style.top = (price.y / canvas.height * 100) + '%';
       button.style.width = ((price.right - price.x) / canvas.width * 100) + '%';
@@ -144,7 +144,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
   function stop() {
     if (!session) return;
     const {stream, timer, frame, quickTimer: runQuickTimer} = session;
-    session.worker?.terminate();
+    if (session.worker && !session.busy) {
+      session.worker.onmessage = null;
+      readyWorker = session.worker;
+      readyWorker.onerror = clearReadyWorker;
+    } else session.worker?.terminate();
     session = null;
     clearTimeout(timer);
     clearTimeout(runQuickTimer);
@@ -200,31 +204,38 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     });
     return reader;
   }
-  // Warm only the OCR engine. Camera access still starts on an explicit tap.
-  if (!window.TextDetector && !navigator.connection?.saveData) {
-    const warm = () => {
-      if (!document.hidden && (!navigator.serviceWorker || navigator.serviceWorker.controller)) prepareReader().catch(() => {});
-    };
-    navigator.serviceWorker?.addEventListener('controllerchange', warm, {once: true});
-    if (window.requestIdleCallback) window.requestIdleCallback(warm, {timeout: 1000});
-    else setTimeout(warm, 100);
+  function createPreviewWorker() {
+    try {
+      return new Worker(new URL('./preview-worker.js', import.meta.url), {type: 'module'});
+    } catch {
+      return null;
+    }
   }
+  // Load the small network before the first tap, without opening the camera.
+  let readyWorker = createPreviewWorker();
+  function clearReadyWorker() {
+    readyWorker?.terminate();
+    readyWorker = null;
+  }
+  if (readyWorker) readyWorker.onerror = clearReadyWorker;
   async function start() {
     onOpen();
     dialog.showModal();
     const run = session = {version: 0, history: [], method: null};
+    run.worker = readyWorker || createPreviewWorker();
+    readyWorker = null;
     const code = sourceCode();
     status.textContent = 'Opening camera for ' + code + ' prices…';
     if (!navigator.mediaDevices?.getUserMedia) {
       fail(run, 'Camera access requires HTTPS and a browser with camera support. You can enter the price with the keypad.');
       return;
     }
-    // Start recognition setup while the browser requests permission and opens the camera.
+
     let detector;
     try { if (window.TextDetector) detector = new TextDetector(); } catch {}
-    const readerError = () => fail(run, 'Price reader unavailable. Open the scanner online and try again.');
+    const readerError = () => session === run && !run.locked && fail(run, 'Price reader unavailable. Open the scanner online and try again.');
     const fallback = () => prepareReader().catch(readerError);
-    if (!detector) fallback();
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}}});
       if (session !== run) { stream.getTracks().forEach(track => track.stop()); return; }
@@ -237,7 +248,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
       return;
     }
     if (session !== run) return;
-    status.textContent = detector ? 'Looking for ' + code + ' prices…' : 'Starting price reader…';
+    status.textContent = detector || run.worker ? 'Looking for ' + code + ' prices…' : 'Starting price reader…';
     const canvas = document.createElement('canvas');
     const patch = document.createElement('canvas');
     const snapshot = document.createElement('canvas');
@@ -252,27 +263,41 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
     const thumbnail = document.createElement('canvas');
     // Preview has its own clock: an empty OCR result must never delay the next
     // lightweight read. Transfer one image at a time, dropping stale results.
-    try { run.worker = new Worker(new URL('./preview-worker.js', import.meta.url), {type: 'module'}); } catch {}
-    let pending = false, misses = 0;
+
+    let misses = 0;
     function previewFrame() {
       clearTimeout(run.quickTimer);
-      if (!run.worker || pending || session !== run || run.locked) return;
+      if (!run.worker || run.busy || session !== run || run.locked) return;
       if (performance.now() < run.fullUntil || video.paused || video.readyState < 2) {
         run.quickTimer = setTimeout(previewFrame, 85);
         return;
       }
       const {version, focus} = run;
-      const region = capture(video, thumbnail, misses % 3 === 2 ? 820 : 600, focus);
+      const verifySmall = run.preview?.isolated && run.preview.resolution === 600;
+      const resolution = verifySmall || misses % 3 === 2 ? 820 : 600;
+      const region = capture(video, thumbnail, resolution, focus);
       const image = thumbnail.getContext('2d').getImageData(0, 0, thumbnail.width, thumbnail.height);
       const {width, height} = image;
       const mediaTime = video.currentTime;
-      pending = true;
+      run.busy = true;
       run.worker.onmessage = ({data: {preview, card, angle, redInk, line, prices}}) => {
-        pending = false;
+        run.busy = false;
         if (session !== run || run.locked) return;
         if (run.version === version && focus === run.focus && !(performance.now() < run.fullUntil)) {
           if (prices) {
+            // Keep tap targets steady through small movements of the same labels.
+            const stable = run.multipleUntil && prices.length === markers.children.length &&
+              prices.every((price, i) => {
+                const button = markers.children[i];
+                return Number(button.value) === price.amount &&
+                  Math.abs(parseFloat(button.style.left) / 100 - price.x / width) < .025 &&
+                  Math.abs(parseFloat(button.style.top) / 100 - price.y / height) < .025;
+              });
             run.multipleUntil = performance.now() + 500;
+            if (stable) {
+              run.quickTimer = setTimeout(previewFrame, 75);
+              return;
+            }
             run.preview = run.card = run.lineTilt = null;
             run.history = [];
             run.method = null;
@@ -304,6 +329,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
             focus.x <= region.x + preview.right / width * region.w + .04 &&
             focus.y <= region.y + preview.bottom / height * region.h + .04);
           if (preview && nearTap) {
+            const previous = run.preview;
             amount = preview.amount;
             display();
             status.textContent = 'Confirming ' + code + ' ' + amount.toLocaleString('en-US') + '…';
@@ -311,20 +337,38 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
               run.preferred = preview.red ? 2 : 0;
               pass = 0;
             }
-            run.preview = {amount, x, y, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
+            run.preview = {amount, x, y, resolution, isolated: preview.isolated, angle: preview.angle, w: (preview.right - preview.x) / width * region.w,
               h: (preview.bottom - preview.y) / height * region.h, time: performance.now(), mediaTime};
+            if (!focus) {
+              still.width = width;
+              still.height = height;
+              still.getContext('2d').drawImage(thumbnail, 0, 0);
+              markPrices([preview], thumbnail);
+              run.method = null;
+            }
+            // On reopen the camera may present the last tag for a few frames.
+            // Show it immediately but allow the live stream to settle before freezing.
+            if (performance.now() - run.searchStarted >= 180 &&
+                preview.isolated && previous?.isolated && previous.amount === amount &&
+                previous.resolution !== resolution && mediaTime - previous.mediaTime >= .015 &&
+                performance.now() - previous.time < 450 &&
+                Math.hypot(previous.x - x, previous.y - y) < .045 && !run.verifyLarge) {
+              lock(amount);
+              return;
+            }
             misses = 0;
           } else {
             misses++;
             if (run.preview && performance.now() - run.preview.time > 350) {
               run.preview = null;
+              markers.replaceChildren();
               amount = null;
               display();
               status.textContent = 'Looking for ' + code + ' prices…';
             }
           }
         }
-        run.quickTimer = setTimeout(previewFrame, 75);
+        run.quickTimer = setTimeout(previewFrame, 32);
       };
       run.worker.postMessage({image, code, focused: Boolean(focus), fine: misses % 3 === 1}, [image.data.buffer]);
     }
@@ -355,6 +399,11 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         const focus = run.focus;
         if (performance.now() < run.multipleUntil) {
           run.timer = setTimeout(read, 100);
+          return;
+        }
+        // Let the first two neural reads finish before starting expensive OCR.
+        if (run.worker && !focus && performance.now() - run.searchStarted < 180) {
+          run.timer = setTimeout(read, 40);
           return;
         }
         if (focus !== lastFocus) {
@@ -460,7 +509,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
           }
           still.getContext('2d').drawImage(snapshot, 0, 0);
         }
-        markPrices(prices, canvas);
+        if (prices.length || !run.preview) markPrices(prices, canvas);
         const choice = prices.length === 1 ? prices[0] : null;
         run.lastCardRead = Boolean(inkBox);
         const fullResult = prices.some(p => p.marked || p.bottom - p.y >= canvas.height * .022);

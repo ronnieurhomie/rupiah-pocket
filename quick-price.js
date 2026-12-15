@@ -10,6 +10,23 @@ const weights = layers.map(layer => Float32Array.from(atob(layer.bytes), byte =>
   return signed * layer.scale;
 }));
 
+let hiddenLayer = input => dense(input, weights[0], 64, true);
+
+// Start with scalar inference so downloading or compiling SIMD never blocks a frame.
+export async function accelerate() {
+  const response = await fetch(new URL('./price-simd.wasm', import.meta.url));
+  const {instance} = await WebAssembly.instantiate(await response.arrayBuffer());
+  const {memory, hidden} = instance.exports;
+  new Float32Array(memory.buffer).set(weights[0]);
+  const features = new Float32Array(memory.buffer, 49664, 193);
+  const activations = new Float32Array(memory.buffer, 50448, 64);
+  hiddenLayer = input => {
+    features.set(input);
+    hidden();
+    return activations;
+  };
+}
+
 function dense(input, weights, count, relu) {
   const output = weights.slice(input.length * count);
   for (let i = 0; i < input.length; i++) {
@@ -36,7 +53,7 @@ function glyph(queue, size, stride, box) {
     }
   }
   input[192] = Math.min(2, width / height);
-  const scores = dense(dense(input, weights[0], 64, true), weights[1], alphabet.length, false);
+  const scores = dense(hiddenLayer(input), weights[1], alphabet.length, false);
   const best = Math.max(...scores);
   const probability = 1 / scores.reduce((sum, score) => sum + Math.exp(score - best), 0);
   const symbol = alphabet[scores.indexOf(best)];
@@ -164,14 +181,35 @@ export function quickPrice(frame, code) {
 
 export function readPixels(image, code, detectTilt = true, geometry = null) {
   let enhanced;
-  if (geometry?.wholeView && code === 'IDR') {
+  if (geometry?.wholeView) {
     // Detached currency marks can share a baseline with much larger digits.
     // Relax the small-print exclusion only for multiple complete grouped prices.
     enhanced = components(image, false, true, geometry.fine);
-    const prices = enhanced ? priceRows(enhanced, code, true) : [];
+    const prices = enhanced && code === 'IDR' ? priceRows(enhanced, code, true) : [];
     if (prices.length > 1) {
       geometry.prices = prices;
       return null;
+    }
+    if (enhanced) {
+      const hits = priceRows(enhanced, code);
+      // Stacked shelf prices need separate targets. Slanted text can split
+      // into several fragments, so require distinct, non-overlapping lines.
+      if (hits.length > 1) {
+        hits.sort((a, b) => a.y - b.y);
+        if (hits.every((hit, i) => !i || hit.y > hits[i - 1].bottom)) {
+          geometry.prices = hits;
+          return null;
+        }
+      }
+      if (hits.length === 1) {
+        const hit = hits[0];
+        // Only auto-confirm isolated lettering. Other prominent lines may
+        // contain a second price, so leave those scenes to the full reader.
+        const height = hit.bottom - hit.y;
+        const isolated = enhanced.every(box => box.h < height * .55 ||
+          (box.x >= hit.x && box.right <= hit.right && box.y >= hit.y && box.bottom <= hit.bottom));
+        if (isolated) return {...hit, isolated};
+      }
     }
   }
   const redParts = components(image, true), darkParts = components(image, false);

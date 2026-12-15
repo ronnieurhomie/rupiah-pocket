@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from sklearn.datasets import load_digits
 from sklearn.neural_network import MLPClassifier
 
@@ -36,6 +36,11 @@ for path in fonts:
         label = '0' if char in 'Oo' else char
         for angle in [0, -6, 6]:
             add(image.rotate(angle, Image.Resampling.BILINEAR), label)
+        # Simulate small, slightly out-of-focus shelf lettering and the
+        # different stroke widths produced by local contrast thresholding.
+        for size, blur in [(36, .65), (48, 1.05)]:
+            small = image.resize((size, size), Image.Resampling.BILINEAR)
+            add(small.filter(ImageFilter.GaussianBlur(blur)), label)
 digits = load_digits()
 for pixels, digit in zip(digits.images, digits.target):
     image = Image.fromarray(np.uint8(pixels * (255 / 16))).resize((40, 40), Image.Resampling.BICUBIC)
