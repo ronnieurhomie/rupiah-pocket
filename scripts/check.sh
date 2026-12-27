@@ -14,6 +14,11 @@ npm test >/tmp/check-test.log 2>&1 || fail "npm test" /tmp/check-test.log
 for f in *.js; do node --check "$f" >>/tmp/check-syntax.log 2>&1 || echo "  in $f" >>/tmp/check-syntax.log; done
 grep -q "in " /tmp/check-syntax.log && fail "syntax error" /tmp/check-syntax.log
 
+version=$(sed -n "s/^const VERSION='pocket-rates-\(v[0-9]*\)';/\1/p" sw.js)
+if [ -z "$version" ] || ! grep -Fq "id=\"app-version\">$version</span>" index.html; then
+  failed+=("Version in index.html must match sw.js")
+fi
+
 # 3. Changed app files need a new cache version in sw.js, or phones keep the old copy
 base=$(git merge-base HEAD origin/main 2>/dev/null)
 if [ -n "$base" ]; then

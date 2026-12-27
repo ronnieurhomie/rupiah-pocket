@@ -53,6 +53,22 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .keypad button:active { background: #e7ede5; }
 .keypad [data-key="Backspace"] { color: var(--accent); }
 .rate-note { flex-shrink: 0; color: var(--secondary); text-align: center; font-size: 11px; line-height: 14px; }
+#app-version { font-variant-numeric: tabular-nums; }
+#update-notice:not(:empty) {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 10px 16px;
+  border-radius: 24px;
+  background: var(--accent);
+  color: white;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .rate-note a { color: inherit; text-underline-offset: 2px; }
 .native-mode .keypad { display: none; }
 .calculator.native-mode { height: var(--keyboard-height, 100dvh); gap: 8px; }

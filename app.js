@@ -21,10 +21,32 @@ try {
   if (/^[A-Z]{3}$/.test(savedSource)) source = savedSource;
   currencies = selectedCurrencies(JSON.parse(localStorage.getItem(preferenceKey)));
 } catch {}
+// v33 already saves the amount (even an empty string) before an update reload.
+const version = $('app-version').textContent;
+let updated = false;
 try {
-  input.value = sessionStorage.getItem('idr-update-amount') || '';
+  const amount = sessionStorage.getItem('idr-update-amount');
+  updated = amount !== null;
+  input.value = amount || '';
   sessionStorage.removeItem('idr-update-amount');
 } catch {}
+try {
+  const previous = localStorage.getItem('pocket-rates-version');
+  updated ||= previous !== null && previous !== version;
+  localStorage.setItem('pocket-rates-version', version);
+} catch {}
+if (updated) {
+  // Start the notice timer only once a backgrounded tab is visible.
+  function announceUpdate() {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', announceUpdate);
+    const notice = $('update-notice');
+    notice.textContent = 'Pocket Rates updated to ' + version;
+    setTimeout(() => { notice.textContent = ''; }, 4500);
+  }
+  document.addEventListener('visibilitychange', announceUpdate);
+  announceUpdate();
+}
 
 function resultText(value, code) {
   const large = value >= 1000;
