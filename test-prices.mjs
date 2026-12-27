@@ -87,3 +87,10 @@ function trackingFrame(shift) {
 const original = [{amount: 25000, x: 40, y: 34, right: 130, bottom: 64}];
 assert.equal(trackPrices(original, trackingFrame(0), trackingFrame(9))[0].x, 49);
 assert.deepEqual(trackPrices(original, trackingFrame(0), trackingFrame(null)), []);
+
+// Pale letters on a dark red sign form long red runs between glyphs.
+const menu = label('Rp 16.000', 0);
+for (let i = 0; i < menu.pixels.length; i += 4) {
+  if (i/4 % 96 < 70 || (i/4 % 5)) menu.pixels.set([180, 30, 48], i);
+}
+assert.deepEqual(classifyPrices([menu], 'IDR').map(p => p.amount), [16000]);

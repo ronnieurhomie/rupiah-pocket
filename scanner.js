@@ -696,6 +696,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         if (focus !== lastFocus) {
           pass = 0;
           run.history = [];
+          mobileMisses = 0;
           lastFocus = focus;
         }
         // Let quick labels finish without allocating either full OCR runtime.
@@ -755,7 +756,7 @@ export function setupScanner({onOpen, sourceCode, conversions}) {
         let prices = [];
         if (useMobile) {
           run.hasInferred = true;
-          prices = await readMobile(canvas, code) || [];
+          prices = await readMobile(canvas, code, focus, mobileMisses % 2 === 1) || [];
           if (session !== run || run.locked || version !== run.version) return;
           if (prices.length) {
             capture(video, snapshot, size);

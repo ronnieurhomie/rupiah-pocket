@@ -17,7 +17,9 @@ function inkFeatures(pixels, cols) {
       if (y >= 16 && y <= 32 && run > cols*.6) strike = true;
     }
   }
-  return {red: red > ink*.38, strike};
+  // A dark or red background also creates long runs through the middle.
+  // A strike needs contrast with the surrounding background.
+  return {red: red > ink*.38, strike: strike && ink < cols*48*.6};
 }
 
 // A nearby caption can distinguish an unformatted selling price from a SKU.

@@ -89,7 +89,23 @@ function regions(mask, width, height) {
     boxes.push({cx: u*cos-v*sin, cy: u*sin+v*cos, angle,
       w: w+2*margin, h: h+2*margin, count});
   }
-  return boxes.sort((a,b) => b.count-a.count).slice(0, 6);
+  // Repeated, similarly sized rows often form a price column. Find them
+  // before the six-line budget is spent on headings and item descriptions.
+  const candidates = boxes.sort((a,b) => b.count-a.count).slice(0, 48);
+  for (const box of candidates) {
+    if (box.w < 2*box.h || box.w > 6*box.h) continue;
+    const peers = candidates.filter(other => other !== box &&
+      Math.abs(other.cx-box.cx) < .45*box.h &&
+      Math.abs(other.w-box.w) < .18*box.w &&
+      Math.abs(other.h-box.h) < .3*box.h &&
+      Math.abs(other.cy-box.cy) < 2.5*box.h &&
+      Math.abs(other.angle-box.angle) < .2);
+    if (peers.length < 2) continue;
+    box.column = true;
+    const spacing = Math.min(...peers.map(other => Math.abs(other.cy-box.cy)));
+    box.readHeight = Math.max(.65*box.h, Math.min(box.h, spacing*1.15));
+  }
+  return candidates.sort((a,b) => (b.column || 0)-(a.column || 0)).slice(0, 6);
 }
 
 function decode(output) {
@@ -125,12 +141,13 @@ async function recognize(image, code) {
   if (!boxes.length) return [];
   // Prioritize large text. Small print on product labels is often metadata.
   const prominent = Math.max(...boxes.map(box => box.h));
-  for (const {cx, cy, w, h, angle} of boxes) {
-    if (h < .45 * prominent) continue;
-    const cols = surface.width = Math.min(320, Math.ceil(w/h * 6) * 8);
+  for (const {cx, cy, w, h, angle, column, readHeight = h} of boxes) {
+    if (!column && h < .45 * prominent) continue;
+    const readWidth = column ? w * 1.10 : w;
+    const cols = surface.width = Math.min(320, Math.ceil(readWidth/readHeight * 6) * 8);
     surface.height = 48;
     context.translate(cols/2, 24);
-    context.scale(cols*scale/w, 48*scale/h);
+    context.scale(cols*scale/readWidth, 48*scale/readHeight);
     context.rotate(-angle);
     context.drawImage(frame, -cx/scale, -cy/scale);
     const pixels = context.getImageData(0,0,cols,48).data;
@@ -138,9 +155,18 @@ async function recognize(image, code) {
     const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
     const dx = (w*cos+h*sin)/2, dy = (h*cos+w*sin)/2;
     lines.push({x: (cx-dx)/scale, y: (cy-dy)/scale,
-      right: (cx+dx)/scale, bottom: (cy+dy)/scale, pixels, cols});
+      right: (cx+dx)/scale, bottom: (cy+dy)/scale, pixels, cols, column});
   }
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    // A full column of explicit currency amounts is selectable immediately.
+    // Bare numbers still need captions to distinguish prices from stock codes.
+    if (!line.column && index >= 3 && lines[index-1].column) {
+      const group = lines.slice(0, index);
+      if (group.every(row => /^(?:rp|idr|[\p{Sc}])/iu.test(row.text))) {
+        const prices = classifyPrices(group, code);
+        if (prices.length === group.length) return prices;
+      }
+    }
     const output = await run(recognizer, line.pixels, line.cols, 48);
     Object.assign(line, decode(output));
     output.dispose();
