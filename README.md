@@ -7,10 +7,32 @@ Scan a printed price or enter an amount to compare it in up to three currencies.
 ## Use it
 
 1. Choose the price currency beside the amount. Tap a result currency to choose your comparisons.
-2. Tap **Scan price**, allow camera access, and point it at a price anywhere in the preview. When several prices are highlighted, tap the one you want to convert. Tap an unread shelf label for a closer scan that straightens angled text. A repeated reading pins the price while the camera stays live. Tap **Scan next tag** to resume recognition. The reader remembers which image-processing mode worked for each currency on this device. The scanner skips unmarked strings of digits to avoid converting stock codes. It accepts prices with currency marks, price labels, or recognizable monetary formatting. For a shared symbol such as $, the selected price currency determines the conversion.
-3. For manual entry, use the keypad or phone keyboard. IDR keeps the thousands shortcut (`50` means Rp50,000). Other currencies use ordinary units. The scanner always reads the full printed price.
+2. Tap **Scan price** and allow camera access. Tap a price to keep its conversion on screen, or tap a missed label to focus there. Tap **Scan next tag** to start a new scan. Check the displayed amount against the tag, even when the result says “Locked”.
+3. For manual entry, use the keypad or phone keyboard. With IDR selected, type `32` for Rp 32,000 or `175.5` for Rp 175,500. Other currencies use ordinary units.
 
-For IDR, the scanner also reads formats such as `Rp25.000`, `25.000,-`, and `25K`. The quick reader keeps watching as labels enter the frame and adjusts for faint ink and uneven lighting. It shows the first conversion over the price. A clear isolated price can lock after matching readings at two resolutions on separate frames. “Locked” means the readings have been confirmed. Ambiguous tags continue through the full reader. The camera needs HTTPS or localhost. Recognition runs on your device. Open the scanner online the first time to load the price reader. The calculator saves daily rates for offline use. Reference rates exclude bank and card fees. [ExchangeRate-API](https://www.exchangerate-api.com/) · [Fallback provider](https://github.com/fawazahmed0/exchange-api)
+The scanner recognizes formats including `Rp25.000`, `25.000,-` and `25K`. It uses the selected source currency for shared symbols such as $. Camera access requires HTTPS or localhost. Open the scanner online once to download its models. Recognition runs on the device and camera frames stay there.
+
+The calculator saves daily rates for offline use. Reference rates exclude bank and card fees. [ExchangeRate-API](https://www.exchangerate-api.com/) · [Fallback provider](https://github.com/fawazahmed0/exchange-api)
+
+## Updates
+
+The version appears beside “Excludes fees” at the bottom of the calculator. The app checks for updates when you open it or return to it online. If the camera is open, it waits until you close the scanner before reloading. The amount carries over and a brief in-app message shows the new version. You normally don’t need to clear the cache.
+
+## How well does the scanner work?
+
+The Indonesian price reader looks for aligned prices beside item names and uses a small trained classifier to prioritize overlooked text on retries. It tightens the crop around thin handwriting and enlarges raised suffixes in small menu grids. It can still miss a digit, mistake an item code for a price or lose the tag as the camera moves. When typing is faster, use the keypad.
+
+We labeled 154 prices in 29 Indonesian images. The classifier trained on 115 prices and 80 examples of other text from 22 images. We used the remaining seven images to measure and refine the scanner.
+
+| Same 39 labeled prices | [Earlier scanner](https://github.com/ronnieurhomie/rupiah-pocket/tree/7b65e41) | v34 |
+| --- | ---: | ---: |
+| Located a text region over the price | 20 | 37 |
+| Read the exact amount on the first pass | 5 | 11 |
+| Read the exact amount on either of two passes | 6 | 17 |
+
+The browser test forces a second read of each still image. Live scanning can stop after a successful first read. One café menu contributed 18 of the 39 prices. These results describe the development set and don’t estimate accuracy or speed on a trip.
+
+[Indonesian benchmark and reproduction steps](tools/idr/) · [International benchmark](tests/benchmark/) · [Case study](https://ronnyew.com/projects/rupiah-pocket/)
 
 ## Development
 
@@ -18,7 +40,7 @@ Serve this directory with `python3 -m http.server 4173` and open http://localhos
 
 The static site has no build step. The on-device classifier uses WebAssembly SIMD when available and JavaScript otherwise. Rebuild the optional accelerator with `wat2wasm tools/price-simd.wat -o price-simd.wasm`. The scanner loads Tesseract.js 6.0.1, Tesseract.js Core 6.0.0 and the English fast integer model from @tesseract.js-data/eng 1.0.0 on demand. These Apache-2.0 components and bundled notices are in vendor/ocr.
 
-Cloudflare Pages deploys pushes to main with build command `exit 0` and output directory `.`. Bump the cache version in sw.js when updating app assets.
+Cloudflare Pages deploys pushes to main with build command `exit 0` and output directory `.`. When updating app assets, bump the cache version in `sw.js` and the matching footer version in `index.html`. Run `bash scripts/check.sh` to check both.
 
 The preview classifier is generated by `tools/train-price-glyphs.py` from rendered fonts and the UCI Optical Recognition of Handwritten Digits dataset by E. Alpaydin and C. Kaynak, licensed under CC BY 4.0. The script exports quantized weights for browser inference. [Dataset](https://doi.org/10.24432/C50P49) · [License](https://creativecommons.org/licenses/by/4.0/)
 
