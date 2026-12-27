@@ -43,7 +43,7 @@ git show 7b65e41:mobile-worker.js > /tmp/previous-worker.js
 python tools/idr/evaluate.py /tmp/idr-images http://localhost:4322/ /tmp/previous-worker.js
 ```
 
-## Dense menu detection
+## Dense menu detection at d17f12d
 
 For IDR frames with at least 24 text candidates, the worker checks the same PP-OCR probability map for smaller and fainter text. Short aligned entries beside longer labels receive priority when at least five entries line up. On crowded menus a forced retry can sample the next six rows. This uses the same model, 352-pixel input limit and six recognition slots per frame. Other currencies retain their existing detection thresholds.
 
@@ -59,3 +59,21 @@ For IDR frames with at least 24 text candidates, the worker checks the same PP-O
 The gains come from one café menu (701). Of 18 labeled prices, 17 were proposed and four were read correctly on the first pass. A forced retry added four more correct labeled prices. The retail and market scenes were unchanged. The rice sign in 1308 still lost a leading 1, reading Rp 12,000 as Rp 2,000. The restaurant package menu in 619 still produced no accepted prices.
 
 Live scanning retries on misses and may change the field of view. A successful first pass can stop further reads, so the combined count describes diagnostic coverage. Worker times include inference in headless Chromium and exclude camera startup, motion tracking and UI. They do not establish phone latency.
+
+## Digit recognition
+
+Compare with the preceding version by substituting d17f12d for 7b65e41 in the command above. The previous-worker argument switches off regression assertions so the original failures can be measured.
+
+The IDR worker trims vertical padding and increases contrast on broad signs to separate thin strokes from nearby captions. For grids of small labels, it checks for similar short boxes aligned across both rows and columns, then reads up to six per pass. A separated raised glyph can be enlarged to the baseline of the surrounding digits. OCR still has to identify the suffix. The code does not infer a thousands multiplier from the layout or turn a recognized “x” into “K”.
+
+The benchmark checks that the rice sign returns 12000 and never 2000 on both passes. It also requires at least two correctly localized amounts and no wrong amounts within labeled restaurant prices. These are regression checks on development photos. The diagnostic forces a retry even on a successful first pass and never measures a live camera lock.
+
+| Metric across 39 labeled prices | d17f12d | Updated |
+| --- | ---: | ---: |
+| Proposed | 37 | 37 |
+| Selected across both passes | 18 | 26 |
+| Exact on first pass | 9 | 11 |
+| Exact across both passes | 14 | 17 |
+| Wrong accepted amount in labeled regions | 1 | 0 |
+
+The three additional exact readings were Rp 12,000 on the rice sign and Rp 58,000 and Rp 158,000 in the restaurant grid. The café menu kept its eight exact readings across both passes. Only two of nine grid prices were accepted. The remaining seven were missed even though their regions were selected. No wrong amount was recorded in the labeled price boxes. Unlabeled text and false positives elsewhere in a scene are outside this count.

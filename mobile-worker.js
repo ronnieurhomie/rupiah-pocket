@@ -166,6 +166,48 @@ function detectLines(mask, width, height, code, retry) {
   return dense;
 }
 
+// Look for short text repeated in a menu grid. Require both row and
+// column neighbors so a single line of inventory codes cannot qualify.
+function menuGrid(boxes, scale, retry) {
+  const small = boxes.filter(b => b.h/scale <= 22 && b.w >= 1.2*b.h &&
+    b.w <= 2.4*b.h && Math.abs(b.angle) < .18);
+  const grid = small.filter(b => {
+    const peers = small.filter(p => Math.abs(p.h-b.h) <= .45*b.h &&
+      Math.abs(p.w-b.w) <= .4*b.w);
+    return peers.filter(p => Math.abs(p.cy-b.cy) < .35*b.h).length >= 3 &&
+      peers.filter(p => Math.abs(p.cx-b.cx) < .55*b.h).length >= 3;
+  });
+  if (grid.length < 6) return null;
+  grid.sort((a,b) => a.cy-b.cy || a.cx-b.cx);
+  return (retry ? grid.slice(-6) : grid.slice(0,6)).map(b => ({...b, grid:true}));
+}
+
+// Bring a separated superscript down to the digit baseline before OCR.
+// Only resize existing ink. The reader must still see a currency marker.
+function expandRaisedSuffix(pixels, cols) {
+  const ink = new Uint8Array(cols);
+  let background = 0;
+  for (let x = 0; x < cols; x++) background += pixels[4*(44*cols+x)+1];
+  background /= cols;
+  for (let y = 2; y < 46; y++) {
+    for (let x = 0; x < cols; x++) {
+      if (pixels[4*(y*cols+x)+1] < background-55) ink[x] = y;
+    }
+  }
+  let right = cols-1;
+  while (right && !ink[right]) right--;
+  let left = right, bottom = ink[right];
+  while (left && ink[left-1]) bottom = Math.max(bottom,ink[--left]);
+  if (left < .55*cols || right-left < 5 || right-left > 24 || bottom > 29 || bottom < 12) return;
+  let baseline = 0;
+  for (let x = 0; x < left; x++) baseline = Math.max(baseline, ink[x]);
+  if (baseline-bottom < 7) return;
+  for (let y = 47; y > 0; y--) {
+    const src = Math.round(y*bottom/baseline);
+    pixels.copyWithin(4*(y*cols+left), 4*(src*cols+left), 4*(src*cols+right+1));
+  }
+}
+
 function decode(output) {
   const classes = output.dims[2];
   let text = '', confidence = 0, previous = 0;
@@ -196,18 +238,29 @@ async function recognize(image, code, retry) {
   const lines = [];
   const candidates = detectLines(map.data, width, height, code, retry);
   map.dispose();
-  const boxes = selectLines(candidates, code, image, scale, retry);
+  const gridRows = code === 'IDR' && !candidates[0]?.alignment && menuGrid(candidates, scale, retry);
+  const boxes = gridRows || selectLines(candidates, code, image, scale, retry);
   if (!boxes.length) return [];
-  for (const {cx, cy, w, h, angle, column, readHeight = h} of boxes) {
-    const readWidth = column ? w * 1.10 : w;
-    const cols = surface.width = Math.min(320, Math.ceil(readWidth/readHeight * 6) * 8);
+  for (const {cx, cy, w, h, angle, column, grid, readHeight = h} of boxes) {
+    // Broad, isolated signs can include a caption just below thin digits.
+    // Trim vertical padding but retain the full width for leading strokes.
+    const sign = !grid && code === 'IDR' && (!column || h >= 28) && h >= 20 && w >= 2*h && w <= 4*h;
+    const cropHeight = sign || grid ? .8*h : readHeight;
+    const readWidth = grid ? w*1.18 : column && !sign ? w * 1.10 : w;
+    const cols = surface.width = Math.min(320, Math.ceil(readWidth/cropHeight * 6) * 8);
     surface.height = 48;
     context.translate(cols/2, 24);
-    context.scale(cols*scale/readWidth, 48*scale/readHeight);
+    context.scale(cols*scale/readWidth, 48*scale/cropHeight);
     context.rotate(-angle);
     context.drawImage(frame, -cx/scale, -cy/scale);
     const pixels = context.getImageData(0,0,cols,48).data;
 
+    if (sign || grid) {
+      for (let i = 0; i < pixels.length; i += 4) {
+        for (let c = i; c < i+3; c++) pixels[c] = (pixels[c]-150)*1.7+150;
+      }
+    }
+    if (grid) expandRaisedSuffix(pixels, cols);
     const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
     const dx = (w*cos+h*sin)/2, dy = (h*cos+w*sin)/2;
     lines.push({x: (cx-dx)/scale, y: (cy-dy)/scale,

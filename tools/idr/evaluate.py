@@ -21,12 +21,12 @@ folder = Path(sys.argv[1]).resolve()
 url = sys.argv[2]
 worker = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE.parents[1] / "mobile-worker.js"
 source = worker.read_text()
-marker = "  const boxes = selectLines(candidates, code, image, scale, retry);"
+marker = "  if (!boxes.length) return [];"
 assert marker in source
 source = source.replace(marker, """
-  const boxes = selectLines(candidates, code, image, scale, retry);
   const centers = list => list.map(b => [b.cx/scale/image.width, b.cy/scale/image.height]);
   self.trace = {selected: centers(boxes), all: centers(candidates)};
+  if (!boxes.length) return [];
 """)
 
 
@@ -113,5 +113,12 @@ with sync_playwright() as pw:
         totals = [a+b for a,b in zip(totals, metrics)]
         print(row["id"], *metrics, round(result["firstMs"]), round(result["retryMs"]))
         print("  OCR first/retry", *([p["amount"] for p in result[k]] for k in ("first", "retry")))
+        if len(sys.argv) == 3:
+            if row["id"] == "1308":
+                for key in ("first", "retry"):
+                    amounts = [price["amount"] for price in result[key]]
+                    assert 12000 in amounts and 2000 not in amounts, amounts
+            if row["id"] == "619":
+                assert metrics[8] >= 2 and metrics[9] == 0, metrics
     print("Total", *totals)
     browser.close()
