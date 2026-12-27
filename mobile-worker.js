@@ -1,6 +1,7 @@
 // PP-OCR line detection and recognition run off the UI thread. Only model
 // assets are fetched. Camera pixels stay inside the browser.
 import {classifyPrices} from './price-context.js';
+import {selectLines} from './idr-detector.js';
 
 const asset = name => new URL('./vendor/mobile/' + name, import.meta.url).href;
 let ort, detector, recognizer, alphabet;
@@ -127,7 +128,7 @@ function regions(mask, width, height) {
     const spacing = Math.min(...peers.map(other => Math.abs(other.cy-box.cy)));
     box.readHeight = Math.max(.65*box.h, Math.min(box.h, spacing*1.15));
   }
-  return candidates.sort((a,b) => (b.column || 0)-(a.column || 0)).slice(0, 6);
+  return candidates.sort((a,b) => (b.column || 0)-(a.column || 0));
 }
 
 function decode(output) {
@@ -148,7 +149,7 @@ function decode(output) {
 }
 
 const frame = new OffscreenCanvas(1, 1);
-async function recognize(image, code) {
+async function recognize(image, code, retry) {
   if (frame.width !== image.width) frame.width = image.width;
   if (frame.height !== image.height) frame.height = image.height;
   frame.getContext('2d').putImageData(image, 0, 0);
@@ -158,13 +159,11 @@ async function recognize(image, code) {
   context.drawImage(frame, 0, 0, image.width*scale, image.height*scale);
   const map = await run(detector, context.getImageData(0,0,width,height).data, width, height);
   const lines = [];
-  const boxes = regions(map.data, width, height);
+  const candidates = regions(map.data, width, height);
   map.dispose();
+  const boxes = selectLines(candidates, code, image, scale, retry);
   if (!boxes.length) return [];
-  // Prioritize large text. Small print on product labels is often metadata.
-  const prominent = Math.max(...boxes.map(box => box.h));
   for (const {cx, cy, w, h, angle, column, readHeight = h} of boxes) {
-    if (!column && h < .45 * prominent) continue;
     const readWidth = column ? w * 1.10 : w;
     const cols = surface.width = Math.min(320, Math.ceil(readWidth/readHeight * 6) * 8);
     surface.height = 48;
@@ -198,7 +197,7 @@ async function recognize(image, code) {
 
 self.onmessage = async ({data}) => {
   try {
-    if (data.image) self.postMessage({prices: await recognize(data.image, data.code)});
+    if (data.image) self.postMessage({prices: await recognize(data.image, data.code, data.retry)});
     else {
       await initialize(data.lowMemory);
       self.postMessage({ready: true});

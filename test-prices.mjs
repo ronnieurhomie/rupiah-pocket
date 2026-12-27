@@ -41,7 +41,6 @@ for (const [line, code, amount] of [
   ['¥500', 'JPY', 500], ['0000', 'USD', null]
 ]) assert.equal(cameraPrice(line, code), amount, line);
 assert.equal(pricesOnLine(words('Coffee $ 12.50'), 'USD')[0].x, 40);
-console.log('Price scanning and cross-currency checks passed');
 
 const frame = {width: 360, height: 240, data: new Uint8ClampedArray(360 * 240 * 4)};
 function paint(x, y, width, height, color) {
@@ -105,3 +104,29 @@ const selling = {...label('$6.99', 12), x: 125, right: 300, bottom: 56};
 assert.deepEqual(classifyPrices([unitLabel, perOunce, selling], 'USD').map(p => p.amount), [6.99]);
 assert.deepEqual(classifyPrices([unitLabel, perOunce], 'USD').map(p => p.amount), [5.46]);
 assert.equal(classifyPrices([perOunce, selling], 'USD').length, 2);
+
+// IDR retry must preserve the first pass, other currencies, and the OCR cap.
+import {selectLines} from './idr-detector.js';
+{
+  const boxes = Array.from({length:10}, (_,i) => ({
+    cx:32, cy:12, w:64, h:24, angle:0, column:i<3
+  }));
+  const image = {width:64, height:24, data:new Uint8ClampedArray(64*24*4)};
+  for (let y=3; y<21; y++) {
+    for (let x=6; x<60; x+=10) {
+      for (let j=0; j<7; j++) {
+        if (j>1 && j<5 && y>4 && y<19) continue;
+        const offset = 4*(y*64+x+j);
+        image.data.fill(255,offset,offset+4);
+      }
+    }
+  }
+  assert.deepEqual(selectLines(boxes,'IDR',null,1,false),boxes.slice(0,6));
+  assert.deepEqual(selectLines(boxes,'USD',null,1,true),boxes.slice(0,6));
+  const retry = selectLines(boxes,'IDR',image,1,true);
+  assert.equal(retry.length,6);
+  assert.ok(retry.includes(boxes[6]));
+  assert.ok(boxes.slice(0,3).every(box => retry.includes(box)));
+  assert.equal(new Set(retry).size,6);
+}
+console.log('Price scanning and cross-currency checks passed');

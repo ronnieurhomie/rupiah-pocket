@@ -52,6 +52,6 @@ export function readMobile(canvas, code, focus = null, retry = false) {
       resolve(prices?.map(p => ({...p, x: p.x+x, right: p.right+x,
         y: p.y+y, bottom: p.bottom+y})) ?? null);
     };
-    worker.postMessage({image, code}, [image.data.buffer]);
+    worker.postMessage({image, code, retry}, [image.data.buffer]);
   });
 }
