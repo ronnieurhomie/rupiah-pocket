@@ -53,13 +53,18 @@ async function run(session, pixels, width, height) {
   }
 }
 
+// Reuse scratch buffers across frames. Both region passes run synchronously.
+let queue = new Int32Array(0);
+let scratch = new Float32Array(0);
+
 // Fit an oriented rectangle around each connected island of text probability.
 // PP-OCR predicts the interior of a line, so restore its margins before reading.
-function regions(mask, width, height) {
-  const queue = new Int32Array(mask.length);
+function regions(mask, width, height, detail) {
+  const threshold = detail ? .2 : .3;
+  if (queue.length < mask.length) queue = new Int32Array(mask.length);
   const boxes = [];
   for (let start = 0; start < mask.length; start++) {
-    if (mask[start] < .3) continue;
+    if (mask[start] < threshold) continue;
     let count = 1, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
     queue[0] = start;
     mask[start] = 0;
@@ -67,13 +72,13 @@ function regions(mask, width, height) {
       const i = queue[head], x = i % width, y = Math.floor(i / width);
       sx += x; sy += y; xx += x*x; yy += y*y; xy += x*y;
       for (const n of [x ? i-1 : -1, x+1 < width ? i+1 : -1, i-width, i+width]) {
-        if (mask[n] >= .3) {
+        if (mask[n] >= threshold) {
           mask[n] = 0;
           queue[count++] = n;
         }
       }
     }
-    if (count < 24) continue;
+    if (count < (detail ? 10 : 24)) continue;
     const angle = .5 * Math.atan2(2 * (xy - sx*sy/count), xx - yy - (sx*sx - sy*sy)/count);
     const cos = Math.cos(angle), sin = Math.sin(angle);
     let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
@@ -114,9 +119,9 @@ function regions(mask, width, height) {
   }
   // Repeated, similarly sized rows often form a price column. Find them
   // before the six-line budget is spent on headings and item descriptions.
-  const candidates = boxes.filter(b => !b.used && !b.fragment).sort((a,b) => b.count-a.count).slice(0, 48);
+  const candidates = boxes.filter(b => !b.used && !b.fragment).sort((a,b) => b.count-a.count).slice(0, detail ? 128 : 48);
   for (const box of candidates) {
-    if (box.w < 2*box.h || box.w > 6*box.h) continue;
+    if (box.w < (detail ? 1.3 : 2)*box.h || box.w > 6*box.h) continue;
     const peers = candidates.filter(other => other !== box &&
       Math.abs(other.cx-box.cx) < .45*box.h &&
       Math.abs(other.w-box.w) < .18*box.w &&
@@ -125,10 +130,40 @@ function regions(mask, width, height) {
       Math.abs(other.angle-box.angle) < .2);
     if (peers.length < 2) continue;
     box.column = true;
+    // Short repeated entries with longer text to the left are likely
+    // menu amounts. Item names can themselves form aligned columns.
+    if (detail && box.w <= 3*box.h && candidates.some(other =>
+        other.w > 1.4*box.w && other.cx < box.cx &&
+        box.cx-other.cx < other.w/2 + 6*box.h &&
+        Math.abs(other.cy-box.cy) < .45*box.h)) {
+      box.alignment = candidates.filter(other =>
+        Math.abs(other.cx-box.cx) < .25*box.h &&
+        Math.abs(other.w-box.w) < .2*box.w &&
+        Math.abs(other.h-box.h) < .3*box.h &&
+        Math.abs(other.angle-box.angle) < .2).length;
+    }
     const spacing = Math.min(...peers.map(other => Math.abs(other.cy-box.cy)));
     box.readHeight = Math.max(.65*box.h, Math.min(box.h, spacing*1.15));
   }
-  return candidates.sort((a,b) => (b.column || 0)-(a.column || 0));
+  return candidates.sort((a,b) =>
+    (b.alignment || 0)-(a.alignment || 0) || (b.column || 0)-(a.column || 0));
+}
+
+// Reuse a single inference. On dense IDR menus the normal cutoff drops
+// short prices and retains headings. Only prefer the more sensitive map
+// when enough entries line up to distinguish a column from background noise.
+function detectLines(mask, width, height, code, retry) {
+  if (code !== 'IDR') return regions(mask, width, height, false);
+  if (scratch.length < mask.length) scratch = new Float32Array(mask.length);
+  scratch.set(mask);
+  const normal = regions(scratch.subarray(0, mask.length), width, height, false);
+  if (normal.length < 24) return normal;
+  const dense = regions(mask, width, height, true);
+  if (!(dense[0]?.alignment >= 5)) return normal;
+  // A missed frame may contain another set of rows in the same column.
+  const aligned = dense.filter(box => box.alignment >= 5);
+  if (retry && aligned.length >= 12) return dense.slice(6).concat(dense.slice(0,6));
+  return dense;
 }
 
 function decode(output) {
@@ -159,7 +194,7 @@ async function recognize(image, code, retry) {
   context.drawImage(frame, 0, 0, image.width*scale, image.height*scale);
   const map = await run(detector, context.getImageData(0,0,width,height).data, width, height);
   const lines = [];
-  const candidates = regions(map.data, width, height);
+  const candidates = detectLines(map.data, width, height, code, retry);
   map.dispose();
   const boxes = selectLines(candidates, code, image, scale, retry);
   if (!boxes.length) return [];

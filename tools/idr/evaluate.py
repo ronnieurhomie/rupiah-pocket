@@ -5,26 +5,41 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from train import DATA, HERE, load
 
+# Amounts correspond to the positive regions in labels.json in order.
+AMOUNTS = {
+    "597": [23900, 47900],
+    "919": [15000, 15000],
+    "1308": [14500, 14000, 13500, 13000, 12500, 12000],
+    "id57318": [19900],
+    "id125706": [15000],
+    "701": [23000, 27000, 26000, 24000, 24000, 25000, 25000, 25000, 25000,
+            13000, 13000, 15000, 17500, 15000, 15000, 15000, 20000, 22000],
+    "619": [35000, 58000, 58000, 69000, 62000, 69000, 119000, 158000, 188000],
+}
+
 folder = Path(sys.argv[1]).resolve()
 url = sys.argv[2]
-source = (HERE.parents[1] / "mobile-worker.js").read_text()
+worker = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE.parents[1] / "mobile-worker.js"
+source = worker.read_text()
 marker = "  const boxes = selectLines(candidates, code, image, scale, retry);"
 assert marker in source
 source = source.replace(marker, """
-  const before = selectLines(candidates, code, image, scale, false);
-  const start = performance.now();
   const boxes = selectLines(candidates, code, image, scale, retry);
-  const ms = performance.now() - start;
   const centers = list => list.map(b => [b.cx/scale/image.width, b.cy/scale/image.height]);
-  self.trace = {before: centers(before), after: centers(boxes), all: centers(candidates), ms};
+  self.trace = {selected: centers(boxes), all: centers(candidates)};
 """)
 
 
 source = source.replace("self.postMessage({prices: await recognize(data.image, data.code, data.retry)});", """
     {
+      const start = performance.now();
       const first = await recognize(data.image, data.code, false);
+      const before = self.trace;
+      const middle = performance.now();
       const retry = await recognize(data.image, data.code, true);
-      self.postMessage({prices: self.trace, first, retry});
+      self.postMessage({before, after:self.trace, first, retry,
+        width:data.image.width, height:data.image.height,
+        firstMs:middle-start, retryMs:performance.now()-middle});
     }
 """)
 
@@ -33,6 +48,23 @@ def hits(row, centers):
     width, height = row["size"]
     return sum(any(x <= u*width <= x+w and y <= v*height <= y+h for u, v in centers)
                for x, y, w, h, label in row["boxes"] if label)
+
+
+def exact(row, result, passes):
+    # Ignore unlabeled locations. Count a region once across repeated reads.
+    boxes = [box for box in row["boxes"] if box[-1]]
+    sx = row["size"][0] / result["width"]
+    sy = row["size"][1] / result["height"]
+    correct, wrong = set(), set()
+    for index, (box, amount) in enumerate(zip(boxes, AMOUNTS[row["id"]], strict=True)):
+        x, y, w, h, _ = box
+        for key in passes:
+            for price in result[key]:
+                u = sx * (price["x"] + price["right"]) / 2
+                v = sy * (price["y"] + price["bottom"]) / 2
+                if x <= u <= x+w and y <= v <= y+h:
+                    (correct if amount == price["amount"] else wrong).add(index)
+    return len(correct), len(wrong)
 
 
 with sync_playwright() as pw:
@@ -51,7 +83,8 @@ with sync_playwright() as pw:
       return send({lowMemory:true});
     }""")
     assert ready.get("ready"), ready
-    print("image labeled proposed first retry combined selection_ms")
+    print("image labeled proposed_first proposed_retry proposed_union selected_first selected_retry selected_union exact_first exact_union wrong_union first_ms retry_ms")
+    totals = [0]*10
     for row in DATA:
         if row["split"] != "test":
             continue
@@ -68,10 +101,17 @@ with sync_playwright() as pw:
           g.drawImage(img,0,0,c.width,c.height);
           return send({image:g.getImageData(0,0,c.width,c.height),code:'IDR',retry:true});
         }""", row["id"])
-        assert "prices" in result, result
-        stats = result["prices"]
-        assert len(stats["after"]) <= 6
-        print(row["id"], sum(b[-1] for b in row["boxes"]),
-              *(hits(row, stats[k]) for k in ("all","before","after")), hits(row, stats["before"]+stats["after"]), round(stats["ms"], 2))
+        assert "after" in result, result
+        metrics = [sum(b[-1] for b in row["boxes"])]
+        for key in ("all", "selected"):
+            a, b = result["before"][key], result["after"][key]
+            if key == "selected":
+                assert max(len(a), len(b)) <= 6
+            metrics.extend(hits(row, centers) for centers in (a, b, a+b))
+        metrics.append(exact(row, result, ["first"])[0])
+        metrics.extend(exact(row, result, ["first", "retry"]))
+        totals = [a+b for a,b in zip(totals, metrics)]
+        print(row["id"], *metrics, round(result["firstMs"]), round(result["retryMs"]))
         print("  OCR first/retry", *([p["amount"] for p in result[k]] for k in ("first", "retry")))
+    print("Total", *totals)
     browser.close()
