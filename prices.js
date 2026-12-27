@@ -24,6 +24,8 @@ export function printedPrice(raw, code) {
     .replace(/(\d[.,]\s*\d{3})\s*[.·]$/, '$1')
     .replace(/(\d)['’](?=\d{3}(?:\D|$))/g, '$1 ');
   if (code === 'IDR') line = line.replace(/^[“”‘’"'`]+\s*(?=\d{1,3}[.,]\s*\d{3}\b)/, '').replace(/(\d)\s*([.,])\s+(?=\d{3}(?:\D|$))/g, '$1$2');
+  // Some shelf labels print the currency symbol as the decimal separator.
+  if (code === 'EUR') line = line.replace(/^(\d+)\s*€\s*(\d{2})$/, '$1.$2');
   let multiplier = 1;
   if (code === 'IDR') {
     // Accept a menu label before an explicitly marked price, but never pick

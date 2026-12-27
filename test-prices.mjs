@@ -94,3 +94,14 @@ for (let i = 0; i < menu.pixels.length; i += 4) {
   if (i/4 % 96 < 70 || (i/4 % 5)) menu.pixels.set([180, 30, 48], i);
 }
 assert.deepEqual(classifyPrices([menu], 'IDR').map(p => p.amount), [16000]);
+
+assert.equal(cameraPrice('2€50', 'EUR'), 2.5);
+assert.equal(cameraPrice('2€50', 'USD'), null);
+assert.equal(cameraPrice('2€500', 'EUR'), null);
+assert.equal(cameraPrice('R 3500', 'IDR'), null);
+const unitLabel = label('Unit Price', 0);
+const perOunce = label('5.46', 20);
+const selling = {...label('$6.99', 12), x: 125, right: 300, bottom: 56};
+assert.deepEqual(classifyPrices([unitLabel, perOunce, selling], 'USD').map(p => p.amount), [6.99]);
+assert.deepEqual(classifyPrices([unitLabel, perOunce], 'USD').map(p => p.amount), [5.46]);
+assert.equal(classifyPrices([perOunce, selling], 'USD').length, 2);

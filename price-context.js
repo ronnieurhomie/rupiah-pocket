@@ -53,7 +53,14 @@ export function classifyPrices(lines, code) {
     const features = [currency, formatted, price, red, old, inventory, strike];
     const score = features.reduce((sum, value, i) => sum + Number(value)*weights[i+1], weights[0]);
     if (score <= 0 || strike || inventory || old) continue;
-    prices.push({amount, x, y, right, bottom, confidence, marked: true});
+    const unit = /\bun[i]?t price\b/i.test(context) || lines.some(other =>
+      other !== line && other.confidence >= 75 && /^per\s+(ounce|kg|lb|litre|liter)\b/i.test(other.text) &&
+      caption(other, line));
+    prices.push({amount, x, y, right, bottom, confidence, marked: true, unit});
   }
-  return prices;
+  // A unit comparison is useful on its own but should not compete with
+  // the larger selling price printed beside it.
+  return prices.filter(p => !p.unit || !prices.some(other => !other.unit &&
+    other.bottom-other.y > 1.3*(p.bottom-p.y) &&
+    Math.abs(other.y-p.y) < other.bottom-other.y)).map(({unit, ...price}) => price);
 }

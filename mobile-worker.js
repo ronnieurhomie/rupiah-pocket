@@ -83,15 +83,37 @@ function regions(mask, width, height) {
       top = Math.min(top, v); bottom = Math.max(bottom, v);
     }
     const w = right-left+1, h = bottom-top+1;
-    if (w < h * 1.4 || w < 9 || h < 2 || count < .28*w*h) continue;
+    if (w < 9 || h < 2 || count < .28*w*h) continue;
     const margin = .85*w*h/(w+h);
     const u = (left+right)/2, v = (top+bottom)/2;
-    boxes.push({cx: u*cos-v*sin, cy: u*sin+v*cos, angle,
+    boxes.push({cx: u*cos-v*sin, cy: u*sin+v*cos, angle, fragment: w < h * 1.4,
       w: w+2*margin, h: h+2*margin, count});
+  }
+  // A lone leading digit is often detected as a vertical text line.
+  // When a smaller suffix sits beside it, read one upright crop including
+  // the separator. Never infer missing punctuation by joining OCR strings.
+  const parts = boxes.map(box => {
+    const c = Math.abs(Math.cos(box.angle)), s = Math.abs(Math.sin(box.angle));
+    const dx = (box.w*c+box.h*s)/2, dy = (box.w*s+box.h*c)/2;
+    return {box, left: box.cx-dx, right: box.cx+dx, top: box.cy-dy,
+      bottom: box.cy+dy, height: 2*dy, width: 2*dx};
+  }).sort((a,b) => b.height-a.height).slice(0, 32);
+  for (const a of parts) {
+    if (a.box.used || a.width > 1.3*a.height || a.height < .12*height) continue;
+    const b = parts.find(p => !p.box.used && p !== a &&
+      p.height >= .45*a.height && p.height <= a.height &&
+      p.width >= .75*p.height && p.width <= 2.8*p.height &&
+      Math.abs(p.top-a.top) < .3*a.height &&
+      Math.abs(p.left-a.right) < .32*a.height && p.right > a.right);
+    if (!b) continue;
+    a.box.used = b.box.used = true;
+    const top = Math.min(a.top,b.top), bottom = Math.max(a.bottom,b.bottom);
+    boxes.push({cx:(a.left+b.right)/2, cy:(top+bottom)/2, angle:0,
+      w:b.right-a.left, h:bottom-top, count:a.box.count+b.box.count});
   }
   // Repeated, similarly sized rows often form a price column. Find them
   // before the six-line budget is spent on headings and item descriptions.
-  const candidates = boxes.sort((a,b) => b.count-a.count).slice(0, 48);
+  const candidates = boxes.filter(b => !b.used && !b.fragment).sort((a,b) => b.count-a.count).slice(0, 48);
   for (const box of candidates) {
     if (box.w < 2*box.h || box.w > 6*box.h) continue;
     const peers = candidates.filter(other => other !== box &&
